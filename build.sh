@@ -92,8 +92,10 @@ mmdebstrap --mode=root --variant=minbase --architectures="$arch" \
 # Test the serialized filesystem, then record the exact installed package set.
 mkdir "$stage/test-root"
 tar --numeric-owner -xzf "$stage/$tarball" -C "$stage/test-root"
-printf '%s\n' "${sources[@]}" | diff - "$stage/test-root/etc/apt/sources.list"
-tests/smoke.sh "$stage/test-root" "$arch" "$release" "$packages" > "$stage/$stem.manifest.tsv"
+printf '%s\n' "${sources[@]}" | diff -B - "$stage/test-root/etc/apt/sources.list"
+chroot "$stage/test-root" /bin/sh -eu -s -- "$arch" "$release" "$packages" < tests/smoke.sh \
+    | awk -F '\t' '$1 == "installed" {print $2 "\t" $3 "\t" $4}' \
+    | sort > "$stage/$stem.manifest.tsv"
 rm -rf --one-file-system -- "$stage/test-root"
 (cd "$stage" && sha256sum "$tarball" "$stem.manifest.tsv" > "$stem.sha256")
 chmod 755 "$stage"

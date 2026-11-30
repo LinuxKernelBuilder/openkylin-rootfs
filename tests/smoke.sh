@@ -1,12 +1,8 @@
-#!/usr/bin/env bash
-set -euo pipefail
-root=$1
-arch=$2
-release=$3
-packages=$4
-# The manifest alone goes to stdout. Test the guest binaries via chroot.
-chroot "$root" /bin/sh -eu -s -- "$arch" "$release" "$packages" <<'CHROOT' | awk -F '\t' '$1 == "installed" {print $2 "\t" $3 "\t" $4}' | LC_ALL=C sort
+#!/bin/sh
+set -eu
 test "$(dpkg --print-architecture)" = "$1"
+# Supplied by base-files in the guest.
+# shellcheck source=/dev/null
 . /etc/os-release
 test "$ID" = openkylin
 test "$VERSION_CODENAME" = "$2"
@@ -22,6 +18,6 @@ for pkg in $3; do
 done
 audit=$(dpkg --audit)
 test -z "$audit" || { echo "$audit" >&2; exit 1; }
+apt-get update --error-on=any >&2
 apt-get check >&2
 dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\n'
-CHROOT
