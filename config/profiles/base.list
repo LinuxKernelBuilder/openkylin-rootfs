@@ -1,0 +1,5 @@
+ca-certificates
+locales
+apt
+adduser
+openkylin-keyring

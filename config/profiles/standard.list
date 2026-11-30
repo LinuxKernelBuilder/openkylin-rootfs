@@ -1,8 +1,4 @@
-ca-certificates
-locales
 sudo
-apt
-adduser
 polkitd
 systemd
 dbus-daemon
@@ -16,5 +12,3 @@ pciutils
 lshw
 iproute2
 iptables
-locales
-openkylin-archive-anything

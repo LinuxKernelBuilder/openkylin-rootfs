@@ -1,66 +1,99 @@
-name: build rootfs
+name: Build rootfs
 
 on:
-  push:
-    branches: [ 'master' ]
-    paths:
-      - 'build.sh'
-      - 'config/**'
-      - 'version.txt'
   pull_request:
-    branches: [ 'master' ]
-    paths:
-      - 'build.sh'
-      - 'config/**'
-      - 'version.txt'
+    branches: [master]
+    paths: &build_paths
+      - build.sh
+      - config/**
+      - tests/**
+      - scripts/**
+      - .github/workflows/build-rootfs.yml
+      - version.txt
+  push:
+    branches: [master]
+    tags: ['v*']
+    paths: *build_paths
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    name: Build tar file
-    runs-on: ubuntu-latest
-    env:
-      GITHUB_TOKEN: ${{ secrets.TOKEN }}
-
+    name: Build and test ${{ matrix.arch }} (${{ matrix.profile }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        profile: [standard, minimal]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     steps:
-      - name: Maximize build space
-        uses: easimon/maximize-build-space@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # 这个值是保留给系统的空间大小，之前设置太小，总会在安装依赖或者编译过程中报设备空间不足的错误而导致编译失败
-          root-reserve-mb: 4096
-          swap-size-mb: 512
-          remove-dotnet: 'true'
-          remove-android: 'true'
-          remove-codeql: 'true'
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: update source and add binfmts # 更新源到 noble
+          persist-credentials: false
+      - name: Check configuration and scripts
         run: |
-          sudo sed -i 's/jammy/noble/g' /etc/apt/sources.list
-          sudo apt update -y && sudo apt install mmdebstrap qemu-user-static usrmerge qemu-user systemd
-          sudo apt-mark hold usrmerge
-          sudo cp -v /usr/lib/arch-test/riscv64 /usr/lib/arch-test/loong64
-          sudo sed -i "/riscv64  => 'riscv64',/a\            loong64  => 'loongarch64'," /usr/bin/mmdebstrap
-          sudo systemctl restart systemd-binfmt
-
-      - name: Run build.sh
+          tests/config.sh
+          shellcheck build.sh config/hooks.chroot/second-stage scripts/*.sh tests/*.sh
+      - name: Install build dependencies
         run: |
-          sudo bash build.sh
-
-      - name: Read version
-        id: read_version
-        run: echo "VERSION=$(cat version.txt)" >> $GITHUB_ENV
-
-      - name: Upload file to release
-        uses: "marvinpinto/action-automatic-releases@latest"
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo apt-get install -y --no-install-recommends mmdebstrap gpgv ca-certificates curl
+      - name: Build and smoke-test rootfs
+        run: sudo ./build.sh --release nile --arch "${{ matrix.arch }}" --profile "${{ matrix.profile }}"
+      - name: Verify checksums and run the archive in Docker
+        working-directory: rootfs/nile-${{ matrix.arch }}-${{ matrix.profile }}
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          sha256sum -c ./*.sha256
+          docker import ./*.tar.gz openkylin:smoke
+          docker run --rm -e EXPECTED_ARCH openkylin:smoke /bin/sh -ec '
+            test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH"
+            . /etc/os-release
+            test "$ID" = openkylin
+          '
+          wc -l ./*.manifest.tsv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          repo_token: "${{ env.GITHUB_TOKEN }}"
-          automatic_release_tag: "v${{ env.VERSION }}"
-          prerelease: true
-          title: "v${{ env.VERSION }}"
-          files: |
-            rootfs/openkylin-rootfs-amd64.tar.gz
-            rootfs/openkylin-rootfs-arm64.tar.gz
-            rootfs/openkylin-rootfs-riscv64.tar.gz
+          name: nile-${{ matrix.arch }}-${{ matrix.profile }}
+          path: rootfs/nile-${{ matrix.arch }}-${{ matrix.profile }}/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    name: Publish tagged release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nile-*
+          path: assets
+          merge-multiple: true
+      - name: Verify release assets and publish
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" == "v$(cat version.txt)" ]]
+          cd assets
+          for arch in amd64 arm64; do
+            sha256sum -c "openkylin-rootfs-$arch.sha256" "openkylin-rootfs-$arch-minimal.sha256"
+          done
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$TAG" --generate-notes -- ./*.tar.gz ./*.manifest.tsv ./*.sha256
