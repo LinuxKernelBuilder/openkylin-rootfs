@@ -1,47 +1,101 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-set -e -u
-
-sudo apt update
-
-# 不进行交互安装
-export DEBIAN_FRONTEND=noninteractive
-ROOTFS=`mktemp -d`
-dist_version="nile"
-dist_name="openkylin"
-readarray -t REPOS < ./config/apt/sources.list
-PACKAGES=`cat ./config/packages.list/packages.list | grep -v "^-" | xargs | sed -e 's/ /,/g'`
-OUT_DIR=$(dirname "$(realpath "$0")")/rootfs
-
-mkdir -p $OUT_DIR
-sudo apt install -y curl git mmdebstrap qemu-user-static usrmerge usr-is-merged binfmt-support systemd-container
-# 开启异架构支持
-sudo systemctl start systemd-binfmt
-
-# 安装软件包签名公钥
-curl http://archive.build.openkylin.top/openkylin/pool/main/o/openkylin-keyring/openkylin-keyring_2022.05.12-ok1_all.deb --output openkylin-keyring.deb
-sudo apt install ./openkylin-keyring.deb && rm ./openkylin-keyring.deb
-
-curl http://archive.build.openkylin.top/openkylin/pool/main/o/openkylin-archive-anything/openkylin-archive-anything_2023.02.06-ok4_all.deb --output openkylin-archive-anything.deb
-sudo apt install ./openkylin-archive-anything.deb && rm ./openkylin-archive-anything.deb
-
-for arch in amd64 arm64; do
-    sudo mmdebstrap \
-        --hook-dir=/usr/share/mmdebstrap/hooks/merged-usr \
-        --include=$PACKAGES \
-        --components="main,cross,pty" \
-        --variant=minbase \
-        --architectures=${arch} \
-        --customize=./config/hooks.chroot/second-stage \
-        $dist_version \
-        $ROOTFS \
-        "${REPOS[@]}"
-
-    # 生成压缩包
-    pushd $OUT_DIR
-    rm -rf $dist_name-rootfs-$arch.tar.gz
-    sudo tar -zcf $dist_name-rootfs-$arch.tar.gz -C $ROOTFS .
-    # 删除临时文件夹
-    sudo rm -rf  $ROOTFS
-    popd
+cd "$(dirname "$0")"
+release=nile
+arch=
+profile=standard
+plan=false
+usage() {
+    echo 'Usage: build.sh [--release nile] [--arch amd64|arm64] [--profile standard|minimal] [--print-config]'
+}
+die() { echo "$*" >&2; exit 1; }
+while (($#)); do
+    case $1 in
+        --release|--arch|--profile)
+            (($# >= 2)) || die "Missing value for $1"
+            case $1 in
+                --release) release=$2 ;;
+                --arch) arch=$2 ;;
+                --profile) profile=$2 ;;
+            esac
+            shift 2 ;;
+        --print-config) plan=true; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; die "Unknown argument: $1" ;;
+    esac
 done
+
+arch=${arch:-$(dpkg --print-architecture)}
+[[ $release == nile ]] || die "Unsupported release: $release"
+case $arch in amd64|arm64) ;; *) die "Unsupported architecture: $arch" ;; esac
+lists=(config/profiles/base.list)
+case $profile in
+    standard) lists+=(config/profiles/standard.list) ;;
+    minimal) ;;
+    *) die "Unsupported profile: $profile" ;;
+esac
+
+packages=$(awk '
+    /^[[:space:]]*(#|$)/ {next}
+    !/^[a-z0-9][a-z0-9+.-]+$/ || seen[$0]++ {
+        print FILENAME ":" FNR ": invalid or duplicate package: " $0 > "/dev/stderr"; exit 1
+    }
+    {print}
+' "${lists[@]}")
+archive=https://archive.openkylin.top/openkylin
+fingerprint=09FFC10EA273DD29A986B1108B313CEAFF592D96
+sources=()
+for suite in "$release" "$release-security" "$release-updates"; do
+    sources+=("deb [signed-by=$fingerprint] $archive $suite main cross pty")
+done
+if $plan; then
+    printf 'release=%s\narch=%s\nprofile=%s\n' "$release" "$arch" "$profile"
+    printf '%s\n' "${sources[@]}" "$packages"
+    exit
+fi
+
+[[ $(uname -s) == Linux && $EUID == 0 ]] || die 'Run on Linux as root (sudo ./build.sh).'
+[[ $(dpkg --print-architecture) == "$arch" ]] || die "Use a native $arch host."
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+out="${OUT_DIR:-$PWD/rootfs}"
+dest="$out/$release-$arch-$profile"
+[[ ! -e $dest ]] || die "Output already exists: $dest"
+mkdir -p "$out"
+stage=$(mktemp -d "$out/.build-$arch-XXXXXXXX")
+keydir=
+cleanup() {
+    rm -rf --one-file-system -- "$stage"
+    if [[ -n $keydir ]]; then rm -rf -- "$keydir"; fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+stem=openkylin-rootfs-$arch
+[[ $profile == standard ]] || stem+=-$profile
+tarball=$stem.tar.gz
+# APT's unprivileged verifier must be able to traverse this public-key directory.
+keydir=$(mktemp -d /tmp/openkylin-keyring-XXXXXXXX)
+scripts/fetch-keyring.sh "$keydir"
+chmod 755 "$keydir"
+chmod 644 "$keydir/archive.gpg"
+keyring=$keydir/archive.gpg
+mmdebstrap --mode=root --variant=minbase --architectures="$arch" \
+    --keyring="$keyring" --include="$(paste -sd, <<< "$packages")" \
+    --aptopt='APT::Update::Error-Mode "any"' --aptopt='Acquire::Retries "3"' \
+    --hook-dir=/usr/share/mmdebstrap/hooks/merged-usr \
+    --customize-hook=./config/hooks.chroot/second-stage \
+    "$release" "$stage/$tarball" "${sources[@]}"
+
+# Test the serialized filesystem, then record the exact installed package set.
+mkdir "$stage/test-root"
+tar --numeric-owner -xzf "$stage/$tarball" -C "$stage/test-root"
+printf '%s\n' "${sources[@]}" | diff - "$stage/test-root/etc/apt/sources.list"
+tests/smoke.sh "$stage/test-root" "$arch" "$release" "$packages" > "$stage/$stem.manifest.tsv"
+rm -rf --one-file-system -- "$stage/test-root"
+(cd "$stage" && sha256sum "$tarball" "$stem.manifest.tsv" > "$stem.sha256")
+chmod 755 "$stage"
+mv -T -- "$stage" "$dest"
+printf 'Built %s\n' "$dest"
