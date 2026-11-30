@@ -45,4 +45,4 @@ rm -rf -- "$keydir"
 
 `tests/config.sh` 离线检查两种架构、两个 profile 和非法参数。`shellcheck build.sh config/hooks.chroot/second-stage scripts/*.sh tests/*.sh` 检查脚本，`actionlint` 检查工作流。每次真实构建都会重新解包归档，在 chroot 中运行 shell、dpkg 和 APT，检查系统身份、架构、locale、源配置、请求的软件包和依赖状态，并在解包副本中执行一次带验签的 apt-get update。
 
-针对 master 的 PR 和推送会按构建相关路径触发原生 amd64 / arm64 runner 并行构建 standard 和 minimal，手动触发也只构建并上传 Actions artifacts。发布需维护者单独推送与 `version.txt` 一致的 `v<版本>` 标签；仅该事件在两个构建成功后取得发布写权限，校验两个 standard 产物后创建 Release，minimal 可从该次运行的 artifacts 下载。普通 PR 和 master 推送不会创建 Release。
+针对 master 的 PR 和推送会按构建相关路径触发原生 amd64 / arm64 runner 并行构建 standard 和 minimal。CI 还会校验 SHA-256，并将每份归档导入 Docker 启动容器，核对容器内架构和系统身份。手动触发也只构建并上传 Actions artifacts。发布需维护者单独推送与 `version.txt` 一致的 `v<版本>` 标签；仅该事件在两个构建成功后取得发布写权限，校验并收齐两个架构的 standard、minimal 归档及 manifest 后创建 Release。普通 PR 和 master 推送不会创建 Release。
