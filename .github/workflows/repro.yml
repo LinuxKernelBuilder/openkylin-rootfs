@@ -1,12 +1,11 @@
 name: Independent reproducibility comparison
 on:
-  pull_request:
-    paths: [build.sh, config/**, tests/smoke.sh, scripts/sbom.py, scripts/fetch-keyring.sh, scripts/plan.py, lab/repro.sh, .github/workflows/repro.yml]
+  workflow_call:
   workflow_dispatch:
   schedule:
     - cron: '9 22 * * 6'
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: reproducibility-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

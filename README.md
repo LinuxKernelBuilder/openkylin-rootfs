@@ -78,7 +78,7 @@ jobs:
 
 | 工作流 | 运行方式及证据 |
 |---|---|
-| Upstream catalogue | 每两小时发现上游发行代号并尝试验签，比较两个 HTTPS 入口的签名元数据。校验 Packages 压缩文件摘要后记录请求包的版本、依赖和前次差异。发现新版不会自动启用。 |
+| Upstream catalogue | 每两小时发现上游发行代号并尝试验签，比较主源、南京大学镜像和构建归档入口的签名元数据。校验 Packages 压缩文件摘要后记录请求包的版本、依赖和前次差异。发现新版不会自动启用。 |
 | Scan stable package inventory | 每六小时扫描稳定版包清单，缓存扫描数据库并上传 Grype JSON。openKylin 公告覆盖率未知，扫描匹配条数只能作为排查线索。 |
 | Stable compatibility lab | 每周使用 QEMU 全系统模式实际启动 Ubuntu generic 内核和 openKylin initramfs；Windows 实际尝试 WSL2 导入并报告宿主能力；macOS 检查哈希并读取归档内系统标识。 |
 | Independent reproducibility comparison | 每周在两台独立 runner 上构建 amd64 minimal，对照签名输入、工具版本、软件包、归档摘要和文件元数据。差异会保存在附件中，并使检查失败。 |
@@ -97,3 +97,5 @@ jobs:
 软件源监控独立记录每个入口的验签结果和响应时间，失败时保留报告。原生构建首次使用官方主源。在已识别的网络故障重试时，只有备用入口的基础、安全和更新套件均通过签名、身份、架构以及索引摘要核对才使用该入口。构建结束时再次核对，归档内保留主源。初始调度仍需要能取得主源的签名元数据。
 
 增量运行记录归档复用数和目标总数。每次构建尝试记录持续时间及 runner 非回环网络接口的接收字节变化，包含同一时段的后台流量。当前未启用跨任务 DEB 包缓存。
+
+备用下载地址取自 [openKylin 社区镜像名单](https://www.openkylin.top/downloads/mirrors-cn.html)。PR 和正式版本标签也执行 amd64 minimal 独立双机构建，差异会阻止质量检查通过。

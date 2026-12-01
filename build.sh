@@ -129,7 +129,7 @@ rm -rf --one-file-system -- "$stage/test-root"
 python3 scripts/sbom.py "$stage/$stem.manifest.tsv" "$stage/$tarball" > "$stage/$stem.cdx.json"
 (cd "$stage" && sha256sum "$tarball" "$stem.manifest.tsv" "$stem.cdx.json" > "$stem.sha256")
 if [[ -n $mirror ]]; then
-    python3 scripts/catalogue.py "$keyring" --match-plan "$release" "$arch" "$EXPECTED_SOURCE_SNAPSHOT" > /dev/null
+    python3 scripts/catalogue.py "$keyring" --match-plan "$release" "$arch" "$EXPECTED_SOURCE_SNAPSHOT" --used-mirror "$mirror" > /dev/null
 fi
 chmod 755 "$stage"
 mv -T -- "$stage" "$dest"

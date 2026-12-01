@@ -9,7 +9,9 @@ key=$(mktemp -d)
 scripts/fetch-keyring.sh "$key"
 args=(--release nile --arch amd64 --profile minimal --keyring "$key/archive.gpg")
 python3 scripts/plan.py "${args[@]}" --matrix-file before.json
-sudo env SOURCE_DATE_EPOCH="$epoch" ./build.sh --arch amd64 --profile minimal
+snapshot=$(jq -er '.include[0].source_snapshot' before.json)
+python3 scripts/ci-stage.py --retry-network build sudo --preserve-env=ROOTFS_NETWORK_RETRY env \
+    SOURCE_DATE_EPOCH="$epoch" EXPECTED_SOURCE_SNAPSHOT="$snapshot" ./build.sh --arch amd64 --profile minimal
 python3 scripts/plan.py "${args[@]}" --matrix-file after.json
 cmp before.json after.json
 cp before.json "$evidence/inputs.json"

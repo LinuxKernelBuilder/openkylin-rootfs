@@ -14,7 +14,7 @@ from email.parser import Parser
 from plan import index_hashes, signed_index, snapshot_digest
 
 PRIMARY = "https://archive.openkylin.top/openkylin"
-MIRRORS = [PRIMARY, "https://archive.build.openkylin.top/openkylin"]
+MIRRORS = [PRIMARY, "https://mirror.nju.edu.cn/openkylin", "https://archive.build.openkylin.top/openkylin"]
 
 
 def get(url):
@@ -80,12 +80,17 @@ if __name__ == "__main__":
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--mirrors-only", action="store_true")
     parser.add_argument("--match-plan", nargs=3, metavar=("SUITE", "ARCH", "SNAPSHOT"))
+    parser.add_argument("--used-mirror", choices=MIRRORS[1:])
     args = parser.parse_args()
     if args.match_plan:
         with tempfile.TemporaryDirectory() as directory:
-            if matches_plan(MIRRORS[1], args.keyring, Path(directory), *args.match_plan):
-                print(MIRRORS[1])
-                sys.exit(0)
+            for base in ([args.used_mirror] if args.used_mirror else MIRRORS[1:]):
+                try:
+                    if matches_plan(base, args.keyring, Path(directory), *args.match_plan):
+                        print(base)
+                        sys.exit(0)
+                except (KeyError, ValueError, subprocess.CalledProcessError) as error:
+                    print(f"Rejected mirror {base}: {error}", file=sys.stderr)
         sys.exit("Secondary signed indexes differ from the build plan")
     with tempfile.TemporaryDirectory() as directory:
         data = observe(args.keyring, Path(directory), args.mirrors_only)

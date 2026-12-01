@@ -82,6 +82,11 @@ jobs:
       profile: ${{ inputs.profile || github.event.client_payload.profile || 'all' }}
       incremental: ${{ github.event_name == 'schedule' || inputs.incremental == true }}
 
+  reproducibility:
+    needs: changes
+    if: needs.changes.outputs.build == 'true' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v'))
+    uses: ./.github/workflows/repro.yml
+
   compatibility:
     needs: build
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
@@ -129,7 +134,7 @@ jobs:
 
   gate:
     name: Rootfs quality gate
-    needs: [changes, build, compatibility, registry_test]
+    needs: [changes, build, compatibility, reproducibility, registry_test]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
@@ -138,13 +143,13 @@ jobs:
         run: |
           jq -e '.changes.result == "success" and
             (if .changes.outputs.build == "true"
-             then all(.build.result,.compatibility.result,.registry_test.result; . == "success")
-             else all(.build.result,.compatibility.result,.registry_test.result; . == "skipped") end)' <<< "$RESULTS"
+             then all(.build.result,.compatibility.result,.reproducibility.result,.registry_test.result; . == "success")
+             else all(.build.result,.compatibility.result,.reproducibility.result,.registry_test.result; . == "skipped") end)' <<< "$RESULTS"
 
   publish_images:
     name: Sign and publish verified images
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [build, compatibility]
+    needs: [build, compatibility, reproducibility]
     outputs:
       standard: ${{ steps.images.outputs.standard }}
       minimal: ${{ steps.images.outputs.minimal }}

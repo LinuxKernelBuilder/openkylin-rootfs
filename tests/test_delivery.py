@@ -41,11 +41,11 @@ class Delivery(unittest.TestCase):
         with patch.dict(sys.modules, {"plan":plan}):
             from scripts import catalogue
         with patch.object(catalogue, "signed_index", side_effect=[
-            subprocess.CalledProcessError(28, ["curl"]), release("nile")
+            subprocess.CalledProcessError(28, ["curl"]), release("nile"), release("nile")
         ]) as probe:
             data = catalogue.observe(Path("key"), Path("."), True)
-        self.assertEqual(probe.call_count, 2)
-        self.assertEqual([m["verified"] for m in data["mirrors"].values()], [False, True])
+        self.assertEqual(probe.call_count, len(catalogue.MIRRORS))
+        self.assertEqual([m["verified"] for m in data["mirrors"].values()], [False, True, True])
 
     def test_mirror_must_match_every_pocket(self):
         from test_plan import release
