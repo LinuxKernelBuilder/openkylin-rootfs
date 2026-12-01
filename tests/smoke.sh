@@ -21,3 +21,9 @@ test -z "$audit" || { echo "$audit" >&2; exit 1; }
 apt-get update --error-on=any >&2
 apt-get check >&2
 dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\n'
+# Exercise package transactions only after exporting the original image inventory.
+apt-get -s upgrade >&2
+apt-get install -y --no-install-recommends hello >&2
+hello >&2
+apt-get purge -y hello >&2
+apt-get check >&2
