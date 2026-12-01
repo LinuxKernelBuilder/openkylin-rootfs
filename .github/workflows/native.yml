@@ -89,7 +89,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends mmdebstrap gpgv ca-certificates curl podman
           '
       - name: Build, unpack and test package transactions
-        run: python3 scripts/ci-stage.py --retry-network build sudo ./build.sh --release "$RELEASE" --arch "$ARCH" --profile "$PROFILE"
+        run: python3 scripts/ci-stage.py --retry-network build sudo env SOURCE_DATE_EPOCH="$(git show -s --format=%ct)" ./build.sh --release "$RELEASE" --arch "$ARCH" --profile "$PROFILE"
       - name: Check both container runtimes
         run: python3 scripts/ci-stage.py runtime tests/containers.sh "rootfs/$RELEASE-$ARCH-$PROFILE" "$ARCH"
       - name: Confirm monitored indexes still match

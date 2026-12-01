@@ -5,5 +5,9 @@ sed -i -E 's/^#[[:space:]]*((en_US|zh_CN)\.UTF-8[[:space:]]+UTF-8)$/\1/' /etc/lo
 locale-gen
 # The WSL launcher calls adduser with its own primary group.
 sed -i -E '/^(USERS_GID=100|USERS_GROUP=users)$/s/^/#/' /etc/adduser.conf
+# Docker and WSL supply DNS at runtime. Do not serialize the builder's hostname or resolver.
+printf 'openkylin\n' > /etc/hostname
+rm -f /etc/resolv.conf
+printf '# Configured by the runtime.\n' > /etc/resolv.conf
 apt-get clean
 CHROOT

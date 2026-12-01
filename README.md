@@ -14,7 +14,7 @@ sudo ./build.sh --release nile --arch amd64 --profile standard
 
 默认使用 Nile、宿主架构及 standard。arm64 主机可直接运行 `sudo ./build.sh`。`standard` 包含原清单中的系统管理和网络工具。`minimal` 仅在 minbase 上显式添加 APT、归档密钥、CA 证书、adduser 和中英文 locale。可在 macOS 或 Linux 用 `./build.sh --arch arm64 --profile minimal --print-config` 查看最终源与包清单。
 
-默认输出在 `rootfs/<发行版>-<架构>-<profile>/`。每个目录包含 tar.gz、记录软件包名称 / 版本 / 架构的无表头 TSV 、CycloneDX SBOM 和三者的 SHA-256。可以用 `sudo env OUT_DIR=/绝对路径 ./build.sh` 指定其他位置。已有结果目录会使构建退出。每次运行使用独立暂存目录，归档解包测试通过后才移入结果目录。
+默认输出在 `rootfs/<发行版>-<架构>-<profile>/`。每个目录包含 tar.gz、记录软件包名称 / 版本 / 架构的无表头 TSV 、CycloneDX SBOM 和三者的 SHA-256。可以用 `sudo env OUT_DIR=/绝对路径 ./build.sh` 指定其他位置。已有结果目录会使构建退出。Docker、Podman 与 WSL 在启动时提供 DNS；直接使用 chroot 时请自行配置其 /etc/resolv.conf。每次运行使用独立暂存目录，归档解包测试通过后才移入结果目录。
 
 ```bash
 cd rootfs/nile-amd64-standard

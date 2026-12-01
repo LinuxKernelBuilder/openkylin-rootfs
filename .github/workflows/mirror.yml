@@ -1,0 +1,21 @@
+name: Signed mirror health
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '11,41 * * * *'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          keydir=$(mktemp -d)
+          scripts/fetch-keyring.sh "$keydir"
+          python3 scripts/catalogue.py "$keydir/archive.gpg" --mirrors-only > mirrors.json
+          jq -r '.mirrors|to_entries[]|"- " + .key + " verified=" + (.value.verified|tostring) + " seconds=" + (.value.seconds|tostring)' mirrors.json >> "$GITHUB_STEP_SUMMARY"
+          jq -e 'all(.mirrors[];.verified)' mirrors.json

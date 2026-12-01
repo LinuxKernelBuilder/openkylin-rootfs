@@ -30,8 +30,8 @@ if ($status) {
     throw "WSL import failed ($status) $message"
 }
 try {
-    wsl.exe -d $name --exec /bin/sh -ec '. /etc/os-release; test "$ID" = openkylin && test "$(dpkg --print-architecture)" = amd64'
-    if ($LASTEXITCODE) { throw 'WSL guest test failed' }
+    $result = wsl.exe -d $name --exec /bin/sh -ec '. /etc/os-release; test "$ID" = openkylin && test "$(dpkg --print-architecture)" = amd64 && echo OPENKYLIN_WSL_OK'
+    if ($LASTEXITCODE -or $result -notcontains 'OPENKYLIN_WSL_OK') { throw 'WSL guest test failed' }
     Add-Content $env:GITHUB_STEP_SUMMARY "WSL2 imported and started $tag ($stem)."
 } finally {
     wsl.exe --unregister $name

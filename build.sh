@@ -102,6 +102,8 @@ mmdebstrap --mode=root --variant=minbase --architectures="$arch" \
 mkdir "$stage/test-root"
 tar --numeric-owner -xzf "$stage/$tarball" -C "$stage/test-root"
 printf '%s\n' "${sources[@]}" | diff -B - "$stage/test-root/etc/apt/sources.list"
+# Only the discarded network-test copy uses host DNS.
+install -m 0644 /etc/resolv.conf "$stage/test-root/etc/resolv.conf"
 chroot "$stage/test-root" /bin/sh -eu -s -- "$arch" "$release" "$packages" < tests/smoke.sh \
     | awk -F '\t' '$1 == "installed" {print $2 "\t" $3 "\t" $4}' \
     | sort > "$stage/$stem.manifest.tsv"
