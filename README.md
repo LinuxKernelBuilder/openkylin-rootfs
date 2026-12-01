@@ -71,3 +71,7 @@ jobs:
       arch: arm64
       profile: minimal
 ```
+
+## LinuxKernelBuilder 平台消费接口
+
+Docker、WSL 和调度器可调用本仓库的 composite action `platform-source`。输入 arch（amd64 或 arm64）与尚不存在的 directory，输出 archive 的绝对路径及 sha256。v1.2.0 minimal 固定资产经过摘要校验后才对调用方可见。需要重编用户空间时调用原有 native.yml。

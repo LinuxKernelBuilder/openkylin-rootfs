@@ -1,0 +1,29 @@
+name: Fetch a verified openKylin rootfs
+description: Fetch the v1.2.0 minimal userspace using a pinned release digest
+inputs:
+  arch:
+    description: amd64 or arm64
+    required: true
+  directory:
+    description: New destination directory
+    required: true
+outputs:
+  archive:
+    description: Full path to the trusted rootfs
+    value: ${{ steps.fetch.outputs.archive }}
+  sha256:
+    description: Local SHA-256 checked against the pinned release digest
+    value: ${{ steps.fetch.outputs.sha256 }}
+runs:
+  using: composite
+  steps:
+    - id: fetch
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        DESTINATION: ${{ inputs.directory }}
+      run: |
+        "$GITHUB_ACTION_PATH/../scripts/platform-source.sh" "$ARCH" "$DESTINATION"
+        read -r hash filename < "$DESTINATION/SHA256SUMS"
+        echo "archive=$(realpath "$DESTINATION/$filename")" >> "$GITHUB_OUTPUT"
+        echo "sha256=$hash" >> "$GITHUB_OUTPUT"

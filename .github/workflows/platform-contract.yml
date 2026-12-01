@@ -1,0 +1,18 @@
+name: Verify platform source contract
+on: [pull_request, workflow_dispatch]
+permissions: {contents: read}
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix: {arch: [amd64, arm64]}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - id: base
+        uses: ./platform-source
+        with: {arch: '${{ matrix.arch }}', directory: source}
+      - env: {ARCHIVE: '${{ steps.base.outputs.archive }}', EXPECTED: '${{ steps.base.outputs.sha256 }}'}
+        run: |
+          printf '%s  %s\n' "$EXPECTED" "$ARCHIVE" | sha256sum -c -
+          tar -tf "$ARCHIVE" | grep -E '(^|/)etc/os-release$' > /dev/null
