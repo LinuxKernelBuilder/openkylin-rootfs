@@ -20,7 +20,33 @@ permissions:
   actions: read
 
 jobs:
+  tools:
+    if: inputs.incremental
+    strategy:
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'amd64' && '["amd64"]' || inputs.arch == 'arm64' && '["arm64"]' || '["amd64","arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo apt-get install -y --no-install-recommends mmdebstrap gpgv ca-certificates curl podman
+          scripts/tool-versions.sh > "$ARCH.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tool-versions-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.txt
+          retention-days: 2
+
   plan:
+    needs: tools
+    if: ${{ !cancelled() && (needs.tools.result == 'success' || needs.tools.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -38,6 +64,12 @@ jobs:
           tests/config.sh
           python3 -m unittest discover -s tests
           shellcheck build.sh config/hooks.chroot/second-stage scripts/*.sh tests/*.sh lab/*.sh
+      - if: inputs.incremental
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: tool-versions-*
+          path: tools
+          merge-multiple: true
       - id: plan
         name: Verify upstream and select targets
         env:
@@ -50,7 +82,7 @@ jobs:
           dir=$(mktemp -d)
           scripts/fetch-keyring.sh "$dir"
           args=(--release "$RELEASE" --arch "$ARCH" --profile "$PROFILE" --keyring "$dir/archive.gpg")
-          if [[ "$INCREMENTAL" == true ]]; then args+=(--incremental --candidate-file candidates.json); fi
+          if [[ "$INCREMENTAL" == true ]]; then args+=(--incremental --tools-dir tools --candidate-file candidates.json); fi
           python3 scripts/ci-stage.py plan python3 scripts/plan.py "${args[@]}" --matrix-file "$dir/matrix.json"
           echo "matrix=$(cat "$dir/matrix.json")" >> "$GITHUB_OUTPUT"
           echo "count=$(jq '.include | length' "$dir/matrix.json")" >> "$GITHUB_OUTPUT"
@@ -64,7 +96,7 @@ jobs:
 
   build:
     needs: plan
-    if: needs.plan.outputs.count != '0'
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.count != '0' }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -99,8 +131,9 @@ jobs:
         run: |
           dir=$(mktemp -d)
           scripts/fetch-keyring.sh "$dir"
+          scripts/tool-versions.sh > "$dir/$ARCH.txt"
           python3 scripts/ci-stage.py snapshot python3 scripts/plan.py --release "$RELEASE" --arch "$ARCH" \
-            --profile "$PROFILE" --keyring "$dir/archive.gpg" --matrix-file "$dir/current.json"
+            --profile "$PROFILE" --keyring "$dir/archive.gpg" --tools-dir "$dir" --matrix-file "$dir/current.json"
           jq -e --arg expected "$EXPECTED" '.include[0].fingerprint == $expected' "$dir/current.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

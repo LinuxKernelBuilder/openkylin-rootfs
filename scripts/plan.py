@@ -73,8 +73,17 @@ def verified_artifact(name):
     return None
 
 
-def plan(rows, keyring, directory, incremental, candidates=None):
-    tree = output("git", "rev-parse", "HEAD^{tree}")
+def build_inputs(profile, revision="HEAD"):
+    paths = ["build.sh", "config/hooks.chroot", "config/keys", "config/profiles/base.list",
+             "scripts/fetch-keyring.sh", "scripts/tool-versions.sh", "scripts/sbom.py", "scripts/plan.py", "scripts/ci-stage.py",
+             "tests/smoke.sh", "tests/containers.sh", ".github/workflows/native.yml"]
+    if profile == "standard":
+        paths.append("config/profiles/standard.list")
+    return output("git", "ls-tree", "-r", revision, "--", *paths)
+
+
+def plan(rows, keyring, directory, incremental, candidates=None, tools_dir=None):
+    trees = {p: build_inputs(p) for p in {row["profile"] for row in rows}}
     metadata = {}
     selected = []
     for row in rows:
@@ -88,7 +97,8 @@ def plan(rows, keyring, directory, incremental, candidates=None):
             if url not in metadata:
                 metadata[url] = signed_index(url, keyring, directory)
             indexes[url] = index_hashes(metadata[url], suite, arch, components)
-        inputs = json.dumps([row, tree, indexes], sort_keys=True).encode()
+        versions = (tools_dir / (arch + ".txt")).read_text() if tools_dir else None
+        inputs = json.dumps([row, config, trees[profile], versions, indexes], sort_keys=True).encode()
         digest = hashlib.sha256(inputs).hexdigest()
         name = f"{release}-{arch}-{profile}"
         artifact = f"monitor-{name}-{digest}" if incremental else name
@@ -113,12 +123,15 @@ def main():
     parser.add_argument("--incremental", action="store_true")
     parser.add_argument("--matrix-file", type=Path)
     parser.add_argument("--candidate-file", type=Path)
+    parser.add_argument("--tools-dir", type=Path)
     args = parser.parse_args()
+    if args.incremental and not args.tools_dir:
+        parser.error("Incremental selection requires --tools-dir")
     config = json.loads(Path("config/targets.json").read_text())
     rows = targets(config, args.release, args.arch, args.profile)
     with tempfile.TemporaryDirectory() as directory:
         candidates = []
-        matrix = plan(rows, args.keyring, Path(directory), args.incremental, candidates)
+        matrix = plan(rows, args.keyring, Path(directory), args.incremental, candidates, args.tools_dir)
         if args.candidate_file:
             args.candidate_file.write_text(json.dumps(candidates))
     result = json.dumps({"include": matrix}, separators=(",", ":"))

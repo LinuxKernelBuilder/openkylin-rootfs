@@ -1,7 +1,7 @@
 name: Experimental foreign bootstrap
 on:
   pull_request:
-    paths: [.github/workflows/experimental.yml]
+    paths: [build.sh, config/**, tests/smoke.sh, scripts/sbom.py, scripts/fetch-keyring.sh, .github/workflows/experimental.yml]
   workflow_dispatch:
   schedule:
     - cron: '31 21 1 * *'
@@ -36,7 +36,9 @@ jobs:
           if arch-test "$ARCH"; then
             echo "EMULATOR_AVAILABLE=true" >> "$GITHUB_ENV"
           else
+            echo "::error::Experimental guest test did not run: no working $ARCH emulator"
             echo "Unsupported on this runner: arch-test $ARCH. No rootfs was built." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
       - if: env.EMULATOR_AVAILABLE == 'true'
         run: python3 scripts/ci-stage.py --retry-network build sudo ./build.sh --experimental --arch "$ARCH" --profile minimal

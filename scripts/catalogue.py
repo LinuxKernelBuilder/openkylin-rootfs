@@ -32,9 +32,7 @@ def observe(keyring, directory, mirrors_only=False):
             report["mirrors"][base] = dict(verified=True, seconds=round(time.monotonic()-start, 2),
                                            metadata_sha256=hashlib.sha256(payload.encode()).hexdigest())
         except (KeyError, ValueError, subprocess.CalledProcessError) as error:
-            report["mirrors"][base] = dict(verified=False, reason=str(error))
-            if base == PRIMARY:
-                raise
+            report["mirrors"][base] = dict(verified=False, seconds=round(time.monotonic()-start, 2), reason=str(error))
     if mirrors_only:
         return report
     listing = get(f"{PRIMARY}/dists/").decode()

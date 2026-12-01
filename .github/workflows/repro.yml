@@ -1,7 +1,7 @@
 name: Independent reproducibility comparison
 on:
   pull_request:
-    paths: [lab/repro.sh, .github/workflows/repro.yml]
+    paths: [build.sh, config/**, tests/smoke.sh, scripts/sbom.py, scripts/fetch-keyring.sh, scripts/plan.py, lab/repro.sh, .github/workflows/repro.yml]
   workflow_dispatch:
   schedule:
     - cron: '9 22 * * 6'
@@ -37,16 +37,20 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       - run: |
+          mismatch=0
           for file in inputs.json tools.tsv packages.tsv archive.sha256 members.tsv; do
             if diff -u "first/$file" "second/$file" > "$file.diff"; then
               echo "- $file: identical" >> "$GITHUB_STEP_SUMMARY"
             else
               status=$?
               [[ "$status" == 1 ]]
+              mismatch=1
               echo "- $file: differs; see comparison attachment" >> "$GITHUB_STEP_SUMMARY"
             fi
           done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          exit "$mismatch"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: reproducibility-differences
           path: '*.diff'
