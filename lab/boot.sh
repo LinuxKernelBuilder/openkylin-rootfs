@@ -34,7 +34,7 @@ case "$arch" in
     arm64) qemu=(qemu-system-aarch64 -machine virt -cpu cortex-a72); console=ttyAMA0 ;;
     *) exit 1 ;;
 esac
-timeout 240 "${qemu[@]}" -accel tcg -m 2048 -smp 2 -display none -no-reboot -serial stdio \
+timeout 240 "${qemu[@]}" -accel tcg -m 2048 -smp 2 -display none -nic none -no-reboot -serial stdio \
     -kernel "$image" -initrd initrd.gz -append "console=$console panic=-1 rdinit=/init" > boot.log 2>&1 || {
         tail -80 boot.log; exit 1
     }

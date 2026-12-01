@@ -40,7 +40,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: ./lab/wsl.ps1
+      - run: |
+          ./lab/wsl.ps1
+          Get-Content $env:GITHUB_STEP_SUMMARY
         env:
           GH_TOKEN: ${{ github.token }}
   macos:

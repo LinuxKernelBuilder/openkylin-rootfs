@@ -3,3 +3,7 @@ paths:
     ignore:
       # GitHub.com provides these called-workflow fields; actionlint 1.7.12 predates them.
       - 'property "workflow_(repository|sha)" is not defined in object type'
+  .github/workflows/experimental.yml:
+    ignore:
+      # Hosted Ubuntu 26.04 is newer than actionlint 1.7.12's runner catalog.
+      - 'label "ubuntu-26.04" is unknown'

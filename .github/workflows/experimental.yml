@@ -12,19 +12,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [riscv64, loong64]
-    runs-on: ubuntu-24.04
+        include:
+          - {arch: riscv64, runner: ubuntu-24.04, binfmt: qemu-user-static}
+          - {arch: loong64, runner: ubuntu-26.04, binfmt: qemu-user-binfmt}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 85
     env:
       ARCH: ${{ matrix.arch }}
+      BINFMT: ${{ matrix.binfmt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - run: |
           sudo apt-get update -o APT::Update::Error-Mode=any
-          sudo apt-get install -y --no-install-recommends mmdebstrap qemu-user-static arch-test binfmt-support
+          sudo apt-get install -y --no-install-recommends mmdebstrap "$BINFMT" arch-test binfmt-support
           sudo update-binfmts --enable
+          sudo systemctl restart systemd-binfmt
           if arch-test "$ARCH"; then
             echo "EMULATOR_AVAILABLE=true" >> "$GITHUB_ENV"
           else

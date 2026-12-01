@@ -17,7 +17,7 @@ def table(headers, rows):
                                              for row in rows) + '</tbody></table>')
 
 
-def render(latest, runs):
+def render(latest, runs, reports):
     duration = []
     completed = [r for r in runs if r["conclusion"] in ("success", "failure", "timed_out")]
     for run in completed:
@@ -27,6 +27,15 @@ def render(latest, runs):
     success = sum(r["conclusion"] == "success" for r in completed)
     metrics = (f'{success}/{len(completed)} 次成功 · 运行耗时中位数 {statistics.median(duration):.1f} 分钟'
                if duration else '暂无已结束的运行')
+    if duration:
+        ordered = sorted(duration)
+        metrics += f" · P95 {ordered[(95*len(ordered)+99)//100-1]:.1f} 分钟"
+    latest_reports = {}
+    for run in reports:
+        if run["name"] != "Build rootfs" and run["event"] != "pull_request":
+            latest_reports.setdefault(run["name"], run)
+    channels = [[escape(name), escape(run["created_at"]), escape(run["conclusion"] or run["status"]),
+                 link(run["html_url"], "日志与附件")] for name, run in latest_reports.items()]
     downloads = {a["name"]: a["browser_download_url"] for a in latest["assets"]}
     rows = []
     for name, url in sorted(downloads.items()):
@@ -49,6 +58,14 @@ td,th{{text-align:left;padding:.55rem .7rem;border-bottom:1px solid #d5dee3}}cod
 <h1>openKylin Build Center</h1><p>稳定版本 {link(latest["html_url"],latest["tag_name"])} ·
 {link("https://github.com/LinuxKernelBuilder/openkylin-rootfs/actions","GitHub Actions")}</p>
 <section><h2>RootFS 下载</h2>{table(["归档","验证文件"],rows)}</section>
+<section><h2>实验与维护报告</h2>{table(["工作流","时间（UTC）","状态","结果"],channels) if channels else "尚无默认分支报告"}</section>
+<section><h2>选择构建配置</h2><label>架构 <select id="arch"><option>amd64</option><option>arm64</option></select></label>
+<label>配置 <select id="profile"><option>standard</option><option>minimal</option></select></label>
+<p><code id="cli"></code></p><script>
+const arch=document.querySelector("#arch"),profile=document.querySelector("#profile"),cli=document.querySelector("#cli");
+function update(){{cli.textContent="gh workflow run build-rootfs.yml -R LinuxKernelBuilder/openkylin-rootfs -f release=nile -f arch="+arch.value+" -f profile="+profile.value;}}
+arch.onchange=profile.onchange=update;update();
+</script></section>
 <section><h2>最近构建</h2><p>{metrics}。统计来自下表中的已结束构建工作流，耗时包括任务排队与测试。</p>
 {table(["时间（UTC）","触发","分支或标签","状态","日志"],history)}</section>
 <p>{link("data.json","下载本页数据（JSON）")}</p></main></html>'''
@@ -59,5 +76,6 @@ if __name__ == "__main__":
     runs = json.loads(Path(sys.argv[2]).read_text())["workflow_runs"]
     dest = Path(sys.argv[3])
     dest.mkdir(parents=True, exist_ok=True)
-    (dest/"index.html").write_text(render(release, runs))
-    (dest/"data.json").write_text(json.dumps(dict(release=release, runs=runs), ensure_ascii=False))
+    reports = json.loads(Path(sys.argv[4]).read_text())["workflow_runs"]
+    (dest/"index.html").write_text(render(release, runs, reports))
+    (dest/"data.json").write_text(json.dumps(dict(release=release, runs=runs, reports=reports), ensure_ascii=False))

@@ -12,6 +12,11 @@ if (!(Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
     Add-Content $env:GITHUB_STEP_SUMMARY "WSL unavailable on this runner; guest not tested."
     return
 }
+$vm = Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform
+if ($vm.State -ne 'Enabled') {
+    Add-Content $env:GITHUB_STEP_SUMMARY "WSL2 unavailable: VirtualMachinePlatform state is $($vm.State); guest not tested."
+    return
+}
 $name = "openkylin-lab-$env:GITHUB_RUN_ID"
 $target = Join-Path $env:RUNNER_TEMP $name
 $output = wsl.exe --import $name $target $archive --version 2 2>&1 | Out-String
