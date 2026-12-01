@@ -3,17 +3,19 @@ name: Build rootfs
 on:
   pull_request:
     branches: [master]
-    paths: &build_paths
-      - build.sh
-      - config/**
-      - tests/**
-      - scripts/**
-      - .github/workflows/**
-      - version.txt
   push:
     branches: [master]
     tags: ['v*']
-    paths: *build_paths
+    paths:
+      - build.sh
+      - config/**
+      - tests/**
+      - lab/**
+      - scripts/**
+      - .github/workflows/**
+      - version.txt
+  repository_dispatch:
+    types: [rootfs-build-request]
   schedule:
     - cron: '23 19 * * *'
   workflow_dispatch:
@@ -35,26 +37,129 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (startsWith(github.ref, 'refs/tags/') && github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
   actions: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.paths.outputs.build }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          build=true
+          if [[ -n "$BASE" ]]; then
+            if git diff --quiet "$BASE...$HEAD" -- build.sh config tests lab scripts .github/workflows version.txt; then
+              build=false
+            else
+              status=$?
+              [[ "$status" == 1 ]]
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     uses: ./.github/workflows/native.yml
     with:
-      release: ${{ inputs.release || 'all' }}
-      arch: ${{ inputs.arch || 'all' }}
-      profile: ${{ inputs.profile || 'all' }}
+      release: ${{ inputs.release || github.event.client_payload.release || 'all' }}
+      arch: ${{ inputs.arch || github.event.client_payload.arch || 'all' }}
+      profile: ${{ inputs.profile || github.event.client_payload.profile || 'all' }}
       incremental: ${{ github.event_name == 'schedule' || inputs.incremental == true }}
 
-  release:
-    name: Publish tagged release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  reproducibility:
+    needs: changes
+    if: needs.changes.outputs.build == 'true' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v'))
+    uses: ./.github/workflows/repro.yml
+
+  compatibility:
     needs: build
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    uses: ./.github/workflows/lab.yml
+    with:
+      candidate: true
+
+  registry_test:
+    name: Rehearse OCI delivery (${{ matrix.runner }})
+    needs: build
+    if: github.event_name == 'pull_request'
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    env:
+      REGISTRY_REPO: 127.0.0.1:5053/openkylin/rootfs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: nile-*
+          path: assets
+          merge-multiple: true
+      - run: tests/local-registry.sh
+      - id: publish
+        working-directory: assets
+        run: |
+          export GITHUB_REF_NAME=v0.0.0
+          ../scripts/registry.sh
+          # A retry must use the exact same manifests.
+          ../scripts/registry.sh
+      - env:
+          STANDARD_DIGEST: ${{ steps.publish.outputs.standard }}
+          MINIMAL_DIGEST: ${{ steps.publish.outputs.minimal }}
+        run: |
+          export GITHUB_REF_NAME=v0.0.0
+          tests/registry.sh
+          # A different revision must fail before overwriting an existing tag.
+          cd assets
+          if GITHUB_SHA=other ../scripts/registry.sh > conflict.log 2>&1; then exit 1; fi
+          grep -F 'different digest' conflict.log
+
+  gate:
+    name: Rootfs quality gate
+    needs: [changes, build, compatibility, reproducibility, registry_test]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '.changes.result == "success" and
+            (if .changes.outputs.build == "true"
+             then all(.build.result,.compatibility.result,.reproducibility.result,.registry_test.result; . == "success")
+             else all(.build.result,.compatibility.result,.reproducibility.result,.registry_test.result; . == "skipped") end)' <<< "$RESULTS"
+
+  publish_images:
+    name: Sign and publish verified images
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, compatibility, reproducibility]
+    outputs:
+      standard: ${{ steps.images.outputs.standard }}
+      minimal: ${{ steps.images.outputs.minimal }}
+      registry: ${{ steps.images.outputs.registry }}
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,15 +169,128 @@ jobs:
           pattern: nile-*
           path: assets
           merge-multiple: true
-      - name: Verify release assets and publish
+      - name: Verify release assets
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$TAG" == "v$(cat version.txt)" ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$TAG" == "v$(cat version.txt)" ]]
+          ancestor=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...master" --jq .merge_base_commit.sha)
+          [[ "$ancestor" == "$GITHUB_SHA" ]]
           cd assets
           for arch in amd64 arm64; do
             sha256sum -c "openkylin-rootfs-$arch.sha256" "openkylin-rootfs-$arch-minimal.sha256"
           done
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$TAG" --generate-notes -- ./*.tar.gz ./*.manifest.tsv ./*.sha256
+      - name: Sign provenance for release archives and SBOMs
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            assets/*.tar.gz
+            assets/*.cdx.json
+          create-storage-record: false
+      - id: images
+        name: Verify provenance and publish OCI images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: assets
+        run: |
+          for subject in ./*.tar.gz ./*.cdx.json; do
+            gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA"
+          done
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo apt-get install -y --no-install-recommends skopeo
+          echo "registry=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ../scripts/registry.sh
+      - name: Attest standard image index
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ steps.images.outputs.registry }}
+          subject-digest: ${{ steps.images.outputs.standard }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest minimal image index
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ steps.images.outputs.registry }}
+          subject-digest: ${{ steps.images.outputs.minimal }}
+          push-to-registry: true
+          create-storage-record: false
+
+  public_images:
+    needs: publish_images
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          REGISTRY_REPO: ${{ needs.publish_images.outputs.registry }}
+          STANDARD_DIGEST: ${{ needs.publish_images.outputs.standard }}
+          MINIMAL_DIGEST: ${{ needs.publish_images.outputs.minimal }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo apt-get install -y --no-install-recommends skopeo
+          tests/registry.sh
+          for digest in "$STANDARD_DIGEST" "$MINIMAL_DIGEST"; do
+            gh attestation verify "oci://$REGISTRY_REPO@$digest" -R "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA"
+          done
+
+  release:
+    needs: public_images
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: nile-*
+          path: assets
+          merge-multiple: true
+      - name: Publish stable downloads
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        working-directory: assets
+        run: |
+          python3 ../scripts/release-assets.py
+
+  downstream:
+    if: needs.release.result == 'success' && vars.DOWNSTREAM_APP_ID != '' && vars.DOWNSTREAM_REPOSITORIES != ''
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - id: targets
+        env:
+          TARGETS: ${{ vars.DOWNSTREAM_REPOSITORIES }}
+        run: |
+          set -e
+          jq -en --argjson repos "$TARGETS" '$repos|type=="array" and length>0 and length<=10 and all(.[]; type=="string" and test("^[A-Za-z0-9_-][A-Za-z0-9._-]*$"))'
+          echo "repos=$(jq -cr 'unique|join(",")' <<< "$TARGETS")" >> "$GITHUB_OUTPUT"
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ vars.DOWNSTREAM_APP_ID }}
+          private-key: ${{ secrets.DOWNSTREAM_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.targets.outputs.repos }}
+          permission-contents: write
+      - env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPOS: ${{ steps.targets.outputs.repos }}
+        run: |
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg tag "$GITHUB_REF_NAME" --arg sha "$GITHUB_SHA" \
+            '{event_type:"openkylin-rootfs-published",client_payload:{repository:$repo,tag:$tag,sha:$sha,delivery_id:($repo+"@"+$sha)}}' > "$RUNNER_TEMP/event.json"
+          IFS=, read -ra targets <<< "$REPOS"
+          for target in "${targets[@]}"; do
+            gh api -X POST "repos/$GITHUB_REPOSITORY_OWNER/$target/dispatches" --input "$RUNNER_TEMP/event.json"
+          done

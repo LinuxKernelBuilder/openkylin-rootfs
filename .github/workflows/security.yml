@@ -1,0 +1,56 @@
+name: Scan stable package inventory
+on:
+  pull_request:
+    paths: [scripts/sbom.py, .github/workflows/security.yml]
+  workflow_dispatch:
+  schedule:
+    - cron: '43 */6 * * *'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        suffix: ['', '-minimal']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify stable inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEM: openkylin-rootfs-${{ matrix.arch }}${{ matrix.suffix }}
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          mkdir input
+          gh release download "$tag" --pattern "$STEM.*" --dir input
+          cd input
+          sha256sum -c "$STEM.sha256"
+          if [[ ! -e "$STEM.cdx.json" ]]; then
+            python3 ../scripts/sbom.py "$STEM.manifest.tsv" "$STEM.tar.gz" > "$STEM.cdx.json"
+          fi
+          cp "$STEM.cdx.json" ../inventory.json
+          echo "Release: $tag; openKylin advisory coverage is not established." >> "$GITHUB_STEP_SUMMARY"
+      - uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          grype-version: v0.122.1
+          sbom: inventory.json
+          fail-build: false
+          output-format: json
+          output-file: findings.json
+          cache-db: true
+      - run: |
+          jq -r '"Scanner matches (unknown distro coverage): " + (.matches|length|tostring)' findings.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: findings-${{ matrix.arch }}${{ matrix.suffix }}
+          path: findings.json
+          retention-days: 7

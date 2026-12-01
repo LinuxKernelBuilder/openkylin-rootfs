@@ -1,0 +1,51 @@
+name: Experimental foreign bootstrap
+on:
+  pull_request:
+    paths: [build.sh, config/**, tests/smoke.sh, scripts/sbom.py, scripts/fetch-keyring.sh, .github/workflows/experimental.yml]
+  workflow_dispatch:
+  schedule:
+    - cron: '31 21 1 * *'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+jobs:
+  cross:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: riscv64, runner: ubuntu-24.04, binfmt: qemu-user-static}
+          - {arch: loong64, runner: ubuntu-26.04, binfmt: qemu-user-binfmt}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 85
+    env:
+      ARCH: ${{ matrix.arch }}
+      BINFMT: ${{ matrix.binfmt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo apt-get install -y --no-install-recommends mmdebstrap "$BINFMT" arch-test binfmt-support
+          sudo update-binfmts --enable
+          sudo systemctl restart systemd-binfmt
+          if arch-test "$ARCH"; then
+            echo "EMULATOR_AVAILABLE=true" >> "$GITHUB_ENV"
+          else
+            echo "::error::Experimental guest test did not run: no working $ARCH emulator"
+            echo "Unsupported on this runner: arch-test $ARCH. No rootfs was built." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - if: env.EMULATOR_AVAILABLE == 'true'
+        run: python3 scripts/ci-stage.py --retry-network build sudo ./build.sh --experimental --arch "$ARCH" --profile minimal
+      - if: env.EMULATOR_AVAILABLE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: experimental-${{ matrix.arch }}
+          path: rootfs/*
+          if-no-files-found: error
+          retention-days: 3

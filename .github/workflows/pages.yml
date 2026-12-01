@@ -1,0 +1,46 @@
+name: Build Center
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '47 */6 * * *'
+  workflow_run:
+    workflows: [Build rootfs]
+    types: [completed]
+
+permissions: {}
+concurrency:
+  group: build-center
+  cancel-in-progress: false
+jobs:
+  render:
+    if: github.ref == 'refs/heads/master' && (github.event_name != 'workflow_run' || github.event.workflow_run.event != 'pull_request')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/release.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-rootfs.yml/runs?per_page=30" > "$RUNNER_TEMP/runs.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=master&per_page=100" > "$RUNNER_TEMP/reports.json"
+          python3 scripts/build-center.py "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/runs.json" site "$RUNNER_TEMP/reports.json"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        with:
+          path: site
+  deploy:
+    needs: render
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346

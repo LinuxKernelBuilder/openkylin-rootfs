@@ -1,0 +1,27 @@
+name: Storage retention report
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '11 2 2 * *'
+permissions:
+  actions: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
+            --jq '.artifacts[] | [.name,.size_in_bytes,.expired,.expires_at] | @tsv' > artifacts.tsv
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" \
+            --jq '.actions_caches[] | [.key,.size_in_bytes,.last_accessed_at] | @tsv' > caches.tsv
+          for inventory in artifacts caches; do
+            awk -F '\t' -v inventory="$inventory" '{bytes+=$2} END{print inventory,NR,"entries,",bytes+0,"bytes"}' \
+              "$inventory.tsv" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: storage-inventory
+          path: '*.tsv'
+          retention-days: 31
