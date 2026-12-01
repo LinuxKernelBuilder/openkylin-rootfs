@@ -1,12 +1,15 @@
 name: Stable compatibility lab
 on:
-  pull_request:
-    paths: [lab/boot.sh, lab/wsl.ps1, .github/workflows/lab.yml]
+  workflow_call:
+    inputs:
+      candidate:
+        type: boolean
+        default: false
   workflow_dispatch:
   schedule:
     - cron: '41 20 * * 0'
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: compatibility-lab-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -26,16 +29,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - if: inputs.candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nile-${{ matrix.arch }}-minimal
+          path: inputs
       - env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate || false }}
           ARCH: ${{ matrix.arch }}
           QEMU: ${{ matrix.qemu }}
         run: |
           sudo apt-get update -o APT::Update::Error-Mode=any
           sudo apt-get install -y --no-install-recommends "$QEMU" cpio
-          tag=$(gh release view --json tagName --jq .tagName)
           stem=openkylin-rootfs-$ARCH-minimal
-          gh release download "$tag" --pattern "$stem.*" --dir inputs
+          if [[ "$CANDIDATE" != true ]]; then
+            tag=$(gh release view --json tagName --jq .tagName)
+            gh release download "$tag" --pattern "$stem.*" --dir inputs
+          fi
           (cd inputs && sha256sum -c "$stem.sha256")
           lab/boot.sh "inputs/$stem.tar.gz"
   wsl:
@@ -45,20 +56,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - if: inputs.candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nile-amd64-minimal
+          path: inputs
       - run: |
           ./lab/wsl.ps1
           Get-Content $env:GITHUB_STEP_SUMMARY
         env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate || false }}
   macos:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
+      - if: inputs.candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nile-arm64-minimal
       - env:
           GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate || false }}
         run: |
-          tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
           stem=openkylin-rootfs-arm64-minimal
-          gh release download "$tag" -R "$GITHUB_REPOSITORY" --pattern "$stem.*"
+          if [[ "$CANDIDATE" != true ]]; then
+            tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" --pattern "$stem.*"
+          fi
           shasum -a 256 -c "$stem.sha256"
           tar -xOf "$stem.tar.gz" ./usr/lib/os-release | grep -Fx ID=openkylin

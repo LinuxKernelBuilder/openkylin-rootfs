@@ -37,7 +37,7 @@ jobs:
           scripts/audit.sh
           tests/config.sh
           python3 -m unittest discover -s tests
-          shellcheck build.sh config/hooks.chroot/second-stage scripts/*.sh tests/*.sh
+          shellcheck build.sh config/hooks.chroot/second-stage scripts/*.sh tests/*.sh lab/*.sh
       - id: plan
         name: Verify upstream and select targets
         env:

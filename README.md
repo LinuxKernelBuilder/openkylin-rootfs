@@ -74,7 +74,7 @@ jobs:
 
 ### 发布、实验与维护
 
-每个新版归档附带 `.cdx.json`，列出 DPKG 记录的软件包、版本、架构及归档 SHA-256。正式标签先签发 GitHub/Sigstore 来源证明，再验证证明并向 GHCR 推送 standard 和 minimal 的双架构 OCI 镜像。稳定版可用 `gh attestation verify <文件> --repo LinuxKernelBuilder/openkylin-rootfs` 验证；v1.2.0 早于这项功能。镜像标签分别为 `ghcr.io/linuxkernelbuilder/openkylin-rootfs:v<版本>` 和 `v<版本>-minimal`。每日候选通道使用 Actions 的 `nightly-index` 附件，记录本次新建或复用的已测归档链接及其指纹。
+每个新版归档附带 `.cdx.json`，列出 DPKG 记录的软件包、版本、架构及归档 SHA-256。正式标签先签发 GitHub/Sigstore 来源证明，再验证证明并向 GHCR 推送 standard 和 minimal 的双架构 OCI 镜像。PR 和稳定标签使用本次运行的 minimal 候选归档执行 WSL2、双架构 QEMU 和 macOS 读取检查；正式发布等待这些检查通过。每周独立复测使用当时的稳定版。稳定版可用 `gh attestation verify <文件> --repo LinuxKernelBuilder/openkylin-rootfs` 验证；v1.2.0 早于这项功能。镜像标签分别为 `ghcr.io/linuxkernelbuilder/openkylin-rootfs:v<版本>` 和 `v<版本>-minimal`。每日候选通道使用 Actions 的 `nightly-index` 附件，记录本次新建或复用的已测归档链接及其指纹。
 
 | 工作流 | 运行方式及证据 |
 |---|---|

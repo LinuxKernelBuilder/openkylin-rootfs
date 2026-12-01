@@ -7,6 +7,7 @@ on:
       - build.sh
       - config/**
       - tests/**
+      - lab/**
       - scripts/**
       - .github/workflows/**
       - version.txt
@@ -54,10 +55,17 @@ jobs:
       profile: ${{ inputs.profile || github.event.client_payload.profile || 'all' }}
       incremental: ${{ github.event_name == 'schedule' || inputs.incremental == true }}
 
+  compatibility:
+    needs: build
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+    uses: ./.github/workflows/lab.yml
+    with:
+      candidate: true
+
   release:
     name: Publish tagged release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, compatibility]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
