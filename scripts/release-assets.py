@@ -14,7 +14,10 @@ def gh(*args):
 
 def digest(path):
     with path.open("rb") as stream:
-        return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        result = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(chunk)
+        return "sha256:" + result.hexdigest()
 
 
 def main():

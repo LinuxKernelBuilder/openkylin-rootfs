@@ -46,3 +46,17 @@ class Delivery(unittest.TestCase):
             data = catalogue.observe(Path("key"), Path("."), True)
         self.assertEqual(probe.call_count, 2)
         self.assertEqual([m["verified"] for m in data["mirrors"].values()], [False, True])
+
+    def test_mirror_must_match_every_pocket(self):
+        from test_plan import release
+        with patch.dict(sys.modules, {"plan": plan}):
+            from scripts import catalogue
+        base = catalogue.PRIMARY
+        suites = ("nile", "nile-security", "nile-updates")
+        indexes = {f"{base}/dists/{s}/InRelease": plan.index_hashes(release(s), s, "amd64", ["main","cross","pty"]) for s in suites}
+        expected = plan.snapshot_digest(indexes)
+        with patch.object(catalogue, "signed_index") as read:
+            read.side_effect = [release(s) for s in suites]
+            self.assertTrue(catalogue.matches_plan(catalogue.MIRRORS[1], None, None, "nile", "amd64", expected))
+            read.side_effect = [release(s, amd="3" if s.endswith("updates") else "1") for s in suites]
+            self.assertFalse(catalogue.matches_plan(catalogue.MIRRORS[1], None, None, "nile", "amd64", expected))

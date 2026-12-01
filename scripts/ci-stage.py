@@ -24,6 +24,11 @@ def classify(log):
     return "unclassified failure"
 
 
+def received_bytes():
+    return sum(int(path.read_text()) for path in Path("/sys/class/net").glob("*/statistics/rx_bytes")
+               if path.parents[1].name != "lo")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--retry-network", action="store_true")
@@ -35,7 +40,9 @@ def main():
     for attempt in range(1, 3 if args.retry_network else 2):
         path = logs / f"{args.stage}-{attempt}.log"
         start = time.monotonic()
-        with path.open("wb") as log, subprocess.Popen(args.command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        received = received_bytes()
+        env = dict(os.environ, ROOTFS_NETWORK_RETRY=str(int(attempt > 1)))
+        with path.open("wb") as log, subprocess.Popen(args.command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as proc:
             for line in proc.stdout:
                 sys.stdout.buffer.write(line)
                 sys.stdout.buffer.flush()
@@ -43,6 +50,8 @@ def main():
         status = "passed" if proc.returncode == 0 else classify(path.read_text(errors="replace"))
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
             print(f"- {args.stage}, attempt {attempt}: {status} ({time.monotonic()-start:.0f}s, exit {proc.returncode})", file=report)
+            if args.stage == "build":
+                print(f"  Runner network RX during this attempt: {received_bytes()-received} bytes", file=report)
         if status != "upstream network" or not args.retry_network or attempt == 2:
             return proc.returncode or 0
         time.sleep(10)

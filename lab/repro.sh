@@ -3,7 +3,7 @@ set -euo pipefail
 sample=$1
 evidence="evidence-$sample"
 mkdir "$evidence"
-epoch=$(git show -s --format=%ct)
+epoch=$(python3 scripts/plan.py --profile minimal --source-epoch)
 export SOURCE_DATE_EPOCH=$epoch
 key=$(mktemp -d)
 scripts/fetch-keyring.sh "$key"

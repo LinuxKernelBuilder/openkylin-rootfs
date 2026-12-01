@@ -11,7 +11,7 @@ import tempfile
 import time
 from email.parser import Parser
 
-from plan import index_hashes, signed_index
+from plan import index_hashes, signed_index, snapshot_digest
 
 PRIMARY = "https://archive.openkylin.top/openkylin"
 MIRRORS = [PRIMARY, "https://archive.build.openkylin.top/openkylin"]
@@ -20,6 +20,15 @@ MIRRORS = [PRIMARY, "https://archive.build.openkylin.top/openkylin"]
 def get(url):
     return subprocess.check_output(["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
                                     "--retry", "2", "--connect-timeout", "12", "--max-time", "120", url])
+
+
+def matches_plan(base, keyring, directory, suite, arch, expected):
+    indexes = {}
+    for pocket in (suite, suite + "-security", suite + "-updates"):
+        url = f"{base}/dists/{pocket}/InRelease"
+        payload = signed_index(url, keyring, directory)
+        indexes[url] = index_hashes(payload, pocket, arch, ("main", "cross", "pty"))
+    return snapshot_digest(indexes) == expected
 
 
 def observe(keyring, directory, mirrors_only=False):
@@ -70,7 +79,14 @@ if __name__ == "__main__":
     parser.add_argument("keyring", type=Path)
     parser.add_argument("--previous", type=Path)
     parser.add_argument("--mirrors-only", action="store_true")
+    parser.add_argument("--match-plan", nargs=3, metavar=("SUITE", "ARCH", "SNAPSHOT"))
     args = parser.parse_args()
+    if args.match_plan:
+        with tempfile.TemporaryDirectory() as directory:
+            if matches_plan(MIRRORS[1], args.keyring, Path(directory), *args.match_plan):
+                print(MIRRORS[1])
+                sys.exit(0)
+        sys.exit("Secondary signed indexes differ from the build plan")
     with tempfile.TemporaryDirectory() as directory:
         data = observe(args.keyring, Path(directory), args.mirrors_only)
     if args.previous and args.previous.is_file():

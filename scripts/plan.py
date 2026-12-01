@@ -73,13 +73,26 @@ def verified_artifact(name):
     return None
 
 
-def build_inputs(profile, revision="HEAD"):
+def input_paths(profile):
     paths = ["build.sh", "config/hooks.chroot", "config/keys", "config/profiles/base.list",
-             "scripts/fetch-keyring.sh", "scripts/tool-versions.sh", "scripts/sbom.py", "scripts/plan.py", "scripts/ci-stage.py",
+             "scripts/fetch-keyring.sh", "scripts/tool-versions.sh", "scripts/catalogue.py", "scripts/sbom.py", "scripts/plan.py", "scripts/ci-stage.py",
              "tests/smoke.sh", "tests/containers.sh", ".github/workflows/native.yml"]
     if profile == "standard":
         paths.append("config/profiles/standard.list")
-    return output("git", "ls-tree", "-r", revision, "--", *paths)
+    return paths
+
+
+def source_epoch(profile):
+    return output("git", "log", "-1", "--format=%ct", "--", *input_paths(profile))
+
+
+def build_inputs(profile, revision="HEAD"):
+    return output("git", "ls-tree", "-r", revision, "--", *input_paths(profile))
+
+
+def snapshot_digest(indexes):
+    suites = {url.split("/")[-2]: hashes for url, hashes in indexes.items()}
+    return hashlib.sha256(json.dumps(suites, sort_keys=True).encode()).hexdigest()
 
 
 def plan(rows, keyring, directory, incremental, candidates=None, tools_dir=None):
@@ -98,7 +111,8 @@ def plan(rows, keyring, directory, incremental, candidates=None, tools_dir=None)
                 metadata[url] = signed_index(url, keyring, directory)
             indexes[url] = index_hashes(metadata[url], suite, arch, components)
         versions = (tools_dir / (arch + ".txt")).read_text() if tools_dir else None
-        inputs = json.dumps([row, config, trees[profile], versions, indexes], sort_keys=True).encode()
+        snapshot = snapshot_digest(indexes)
+        inputs = json.dumps([row, config, trees[profile], source_epoch(profile), versions, indexes], sort_keys=True).encode()
         digest = hashlib.sha256(inputs).hexdigest()
         name = f"{release}-{arch}-{profile}"
         artifact = f"monitor-{name}-{digest}" if incremental else name
@@ -111,7 +125,7 @@ def plan(rows, keyring, directory, incremental, candidates=None, tools_dir=None)
                 status = f"[reuse tested artifact]({previous})" if previous else "build and test"
                 print(f"- {name}: {status} (`{digest[:12]}`)", file=report)
         if not previous:
-            selected.append(dict(row, artifact=artifact, fingerprint=digest))
+            selected.append(dict(row, artifact=artifact, fingerprint=digest, source_snapshot=snapshot))
     return selected
 
 
@@ -119,12 +133,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("release", "arch", "profile"):
         parser.add_argument("--" + field, default="all")
-    parser.add_argument("--keyring", type=Path, required=True)
+    parser.add_argument("--keyring", type=Path)
+    parser.add_argument("--source-epoch", action="store_true")
     parser.add_argument("--incremental", action="store_true")
     parser.add_argument("--matrix-file", type=Path)
     parser.add_argument("--candidate-file", type=Path)
     parser.add_argument("--tools-dir", type=Path)
     args = parser.parse_args()
+    if args.source_epoch:
+        if args.profile not in ("standard", "minimal"):
+            parser.error("Select one profile to compute its source timestamp")
+        print(source_epoch(args.profile))
+        return
+    if not args.keyring:
+        parser.error("--keyring required")
     if args.incremental and not args.tools_dir:
         parser.error("Incremental selection requires --tools-dir")
     config = json.loads(Path("config/targets.json").read_text())
