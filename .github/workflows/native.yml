@@ -1,0 +1,111 @@
+name: Native rootfs pipeline
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: string
+        default: all
+      arch:
+        type: string
+        default: all
+      profile:
+        type: string
+        default: all
+      incremental:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Check configuration and planner regressions
+        run: |
+          tests/config.sh
+          python3 -m unittest discover -s tests
+          shellcheck build.sh config/hooks.chroot/second-stage scripts/*.sh tests/*.sh
+      - id: plan
+        name: Verify upstream and select targets
+        env:
+          RELEASE: ${{ inputs.release }}
+          ARCH: ${{ inputs.arch }}
+          PROFILE: ${{ inputs.profile }}
+          INCREMENTAL: ${{ inputs.incremental }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir=$(mktemp -d)
+          scripts/fetch-keyring.sh "$dir"
+          args=(--release "$RELEASE" --arch "$ARCH" --profile "$PROFILE" --keyring "$dir/archive.gpg")
+          if [[ "$INCREMENTAL" == true ]]; then args+=(--incremental); fi
+          python3 scripts/ci-stage.py plan python3 scripts/plan.py "${args[@]}" --matrix-file "$dir/matrix.json"
+          echo "matrix=$(cat "$dir/matrix.json")" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq '.include | length' "$dir/matrix.json")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: ${{ matrix.release }} / ${{ matrix.arch }} / ${{ matrix.profile }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      RELEASE: ${{ matrix.release }}
+      ARCH: ${{ matrix.arch }}
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Install native build and container tools
+        run: |
+          python3 scripts/ci-stage.py --retry-network dependencies bash -ec '
+            sudo apt-get update -o APT::Update::Error-Mode=any
+            sudo apt-get install -y --no-install-recommends mmdebstrap gpgv ca-certificates curl podman
+          '
+      - name: Build, unpack and test package transactions
+        run: python3 scripts/ci-stage.py --retry-network build sudo ./build.sh --release "$RELEASE" --arch "$ARCH" --profile "$PROFILE"
+      - name: Check both container runtimes
+        run: python3 scripts/ci-stage.py runtime tests/containers.sh "rootfs/$RELEASE-$ARCH-$PROFILE" "$ARCH"
+      - name: Confirm monitored indexes still match
+        if: inputs.incremental
+        env:
+          EXPECTED: ${{ matrix.fingerprint }}
+        run: |
+          dir=$(mktemp -d)
+          scripts/fetch-keyring.sh "$dir"
+          python3 scripts/ci-stage.py snapshot python3 scripts/plan.py --release "$RELEASE" --arch "$ARCH" \
+            --profile "$PROFILE" --keyring "$dir/archive.gpg" --matrix-file "$dir/current.json"
+          jq -e --arg expected "$EXPECTED" '.include[0].fingerprint == $expected' "$dir/current.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: rootfs/${{ matrix.release }}-${{ matrix.arch }}-${{ matrix.profile }}/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Save failed stage logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-${{ matrix.release }}-${{ matrix.arch }}-${{ matrix.profile }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rootfs-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7

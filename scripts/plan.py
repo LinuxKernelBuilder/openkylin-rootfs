@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Plan native builds from checked-in targets and authenticated APT metadata."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+from email.parser import Parser
+
+
+def output(*cmd):
+    return subprocess.check_output(cmd, text=True).strip()
+
+
+def targets(config, release, arch, profile):
+    rows = [
+        dict(release=r, arch=a, profile=p, runner=runner)
+        for r, settings in config.items() if release in ("all", r)
+        for a, runner in settings["runners"].items() if arch in ("all", a)
+        for p in settings["profiles"] if profile in ("all", p)
+    ]
+    if not rows:
+        raise ValueError(f"No supported target for {release}/{arch}/{profile}")
+    return rows
+
+
+def index_hashes(payload, suite, arch, components):
+    fields = Parser().parsestr(payload)
+    if fields["Origin"] != "openKylin" or fields["Suite"] != suite:
+        raise ValueError(f"Unexpected archive identity for {suite}")
+    if arch not in fields["Architectures"].split():
+        raise ValueError(f"{suite} does not advertise {arch}")
+    entries = {}
+    for line in fields["SHA256"].splitlines():
+        if line.strip():
+            digest, size, path = line.split()
+            if not re.fullmatch(r"[a-f0-9]{64}", digest) or not size.isdecimal() or path in entries:
+                raise ValueError(f"Invalid SHA256 entry in {suite}: {path}")
+            entries[path] = digest
+    names = [f"{c}/binary-{arch}/Packages.gz" for c in components]
+    # Include architecture-independent indexes if the archive publishes them separately.
+    names += [f"{c}/binary-all/Packages.gz" for c in components if f"{c}/binary-all/Packages.gz" in entries]
+    return {name: entries[name] for name in names}
+
+
+def signed_index(url, keyring, directory):
+    signed = directory / "InRelease"
+    subprocess.run(["curl", "-fsSL", "--retry", "2", "--max-time", "60",
+                    "--proto", "=https", "--proto-redir", "=https", "-o", signed, url], check=True)
+    return output("gpgv", "--keyring", keyring.resolve(), "--output", "-", signed)
+
+
+def verified_artifact(name):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    branch = os.environ["GITHUB_REF_NAME"]
+    assets = json.loads(output("gh", "api", f"repos/{repo}/actions/artifacts?name={name}"))
+    for asset in assets["artifacts"]:
+        origin = asset["workflow_run"]
+        if asset["expired"] or asset["name"] != name or origin["head_branch"] != branch:
+            continue
+        run = json.loads(output("gh", "api", f"repos/{repo}/actions/runs/{origin['id']}"))
+        if (run["event"] in {"schedule", "workflow_dispatch"} and run["conclusion"] == "success"
+                and run["head_repository"]["full_name"] == repo
+                and run["path"] == ".github/workflows/build-rootfs.yml"):
+            return f"{run['html_url']}/artifacts/{asset['id']}"
+    return None
+
+
+def plan(rows, keyring, directory, incremental):
+    tree = output("git", "rev-parse", "HEAD^{tree}")
+    metadata = {}
+    selected = []
+    for row in rows:
+        release, arch, profile = (row[k] for k in ("release", "arch", "profile"))
+        config = output("./build.sh", "--release", release, "--arch", arch, "--profile", profile, "--print-config")
+        sources = [line.split() for line in config.splitlines() if line.startswith("deb ")]
+        assert sources, "No APT sources configured"
+        indexes = {}
+        for _, _, archive, suite, *components in sources:
+            url = f"{archive}/dists/{suite}/InRelease"
+            if url not in metadata:
+                metadata[url] = signed_index(url, keyring, directory)
+            indexes[url] = index_hashes(metadata[url], suite, arch, components)
+        inputs = json.dumps([row, tree, indexes], sort_keys=True).encode()
+        digest = hashlib.sha256(inputs).hexdigest()
+        name = f"{release}-{arch}-{profile}"
+        artifact = f"monitor-{name}-{digest}" if incremental else name
+        previous = verified_artifact(artifact) if incremental else None
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a") as report:
+                status = f"[reuse tested artifact]({previous})" if previous else "build and test"
+                print(f"- {name}: {status} (`{digest[:12]}`)", file=report)
+        if not previous:
+            selected.append(dict(row, artifact=artifact, fingerprint=digest))
+    return selected
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for field in ("release", "arch", "profile"):
+        parser.add_argument("--" + field, default="all")
+    parser.add_argument("--keyring", type=Path, required=True)
+    parser.add_argument("--incremental", action="store_true")
+    parser.add_argument("--matrix-file", type=Path)
+    args = parser.parse_args()
+    config = json.loads(Path("config/targets.json").read_text())
+    rows = targets(config, args.release, args.arch, args.profile)
+    with tempfile.TemporaryDirectory() as directory:
+        matrix = plan(rows, args.keyring, Path(directory), args.incremental)
+    result = json.dumps({"include": matrix}, separators=(",", ":"))
+    if args.matrix_file:
+        args.matrix_file.write_text(result + "\n")
+    print(result)
+
+
+if __name__ == "__main__":
+    main()

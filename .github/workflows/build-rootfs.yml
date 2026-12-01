@@ -8,66 +8,45 @@ on:
       - config/**
       - tests/**
       - scripts/**
-      - .github/workflows/build-rootfs.yml
+      - .github/workflows/**
       - version.txt
   push:
     branches: [master]
     tags: ['v*']
     paths: *build_paths
+  schedule:
+    - cron: '23 19 * * *'
   workflow_dispatch:
+    inputs:
+      release:
+        description: Release codename or all
+        default: all
+        type: string
+      arch:
+        description: Target architecture or all
+        default: all
+        type: string
+      profile:
+        description: Package profile or all
+        default: all
+        type: string
+      incremental:
+        description: Reuse matching tested monitoring artifacts
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
-    name: Build and test ${{ matrix.arch }} (${{ matrix.profile }})
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
-        profile: [standard, minimal]
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check configuration and scripts
-        run: |
-          tests/config.sh
-          shellcheck build.sh config/hooks.chroot/second-stage scripts/*.sh tests/*.sh
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update -o APT::Update::Error-Mode=any
-          sudo apt-get install -y --no-install-recommends mmdebstrap gpgv ca-certificates curl
-      - name: Build and smoke-test rootfs
-        run: sudo ./build.sh --release nile --arch "${{ matrix.arch }}" --profile "${{ matrix.profile }}"
-      - name: Verify checksums and run the archive in Docker
-        working-directory: rootfs/nile-${{ matrix.arch }}-${{ matrix.profile }}
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
-        run: |
-          sha256sum -c ./*.sha256
-          docker import ./*.tar.gz openkylin:smoke
-          docker run --rm -e EXPECTED_ARCH openkylin:smoke /bin/sh -ec '
-            test "$(dpkg --print-architecture)" = "$EXPECTED_ARCH"
-            . /etc/os-release
-            test "$ID" = openkylin
-          '
-          wc -l ./*.manifest.tsv
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nile-${{ matrix.arch }}-${{ matrix.profile }}
-          path: rootfs/nile-${{ matrix.arch }}-${{ matrix.profile }}/*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+    uses: ./.github/workflows/native.yml
+    with:
+      release: ${{ inputs.release || 'all' }}
+      arch: ${{ inputs.arch || 'all' }}
+      profile: ${{ inputs.profile || 'all' }}
+      incremental: ${{ github.event_name == 'schedule' || inputs.incremental == true }}
 
   release:
     name: Publish tagged release

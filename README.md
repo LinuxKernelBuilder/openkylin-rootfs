@@ -46,3 +46,28 @@ rm -rf -- "$keydir"
 `tests/config.sh` 离线检查两种架构、两个 profile 和非法参数。`shellcheck build.sh config/hooks.chroot/second-stage scripts/*.sh tests/*.sh` 检查脚本，`actionlint` 检查工作流。每次真实构建都会重新解包归档，在 chroot 中运行 shell、dpkg 和 APT，检查系统身份、架构、locale、源配置、请求的软件包和依赖状态，并在解包副本中执行一次带验签的 apt-get update。
 
 针对 master 的 PR 和推送会按构建相关路径触发原生 amd64 / arm64 runner 并行构建 standard 和 minimal。CI 还会校验 SHA-256，并将每份归档导入 Docker 启动容器，核对容器内架构和系统身份。手动触发也只构建并上传 Actions artifacts。发布需维护者单独推送与 `version.txt` 一致的 `v<版本>` 标签；仅该事件在两个构建成功后取得发布写权限，校验并收齐两个架构的 standard、minimal 归档及 manifest 后创建 Release。普通 PR 和 master 推送不会创建 Release。
+
+### Actions 调度与上游监控
+
+`config/targets.json` 维护经过验证的目标和原生 runner。调度器在运行前用固定的 openKylin 公钥验证三个套件的 InRelease，检查 Origin、Suite、目标架构和每个组件的 Packages.gz 摘要。新增目标还需通过构建脚本与真实归档测试。
+
+- PR、master 推送和版本标签运行完整矩阵。手动触发可按发行版、架构和 profile 筛选。例如 `gh workflow run build-rootfs.yml -f release=nile -f arch=arm64 -f profile=minimal`。
+- 每天 UTC 19:23（北京时间次日 03:23）检查上游。架构索引有变化时重建该架构的两个 profile。指纹包含源码树、目标配置和已签名的索引摘要。只有同一仓库、同一分支的指定监控工作流成功结束且对应附件仍有效时才跳过；摘要一致的已有产物链接写入运行摘要。产物保留七天，到期后重新构建。监控构建结束时再次验签并核对指纹。发行版使用滚动软件源，指纹用于变更检测，不能证明字节级可复现。
+- 使用 `-f incremental=true` 可手动执行同一流程。监控和手动运行只上传 Actions 产物。由 GitHub 在仓库默认分支运行定时任务，具体开始时间受排队影响。
+- 解包副本实际安装、运行并卸载 hello，模拟 APT 升级。原始归档分别在 Docker 和 Podman 中离线启动。运行摘要记录阶段耗时、归档大小、包数、宿主内核。此处的内核版本指 runner 实际运行的内核。
+- 构建或依赖下载出现已识别的网络错误时，最多额外重试一次。签名、哈希、包依赖及未识别错误直接报错。失败阶段日志可在对应的 diagnostics 附件查看。
+
+其他仓库可在 job 级别复用 `.github/workflows/native.yml`。将下面的占位符换成托管该工作流的实际完整提交 SHA。运行使用被调用版本的构建脚本，产物上传到调用方本次运行，无需传入组织令牌。
+
+```yaml
+jobs:
+  rootfs:
+    permissions:
+      contents: read
+      actions: read
+    uses: LinuxKernelBuilder/openkylin-rootfs/.github/workflows/native.yml@<完整提交SHA>
+    with:
+      release: nile
+      arch: arm64
+      profile: minimal
+```
