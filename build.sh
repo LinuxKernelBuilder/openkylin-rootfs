@@ -6,6 +6,7 @@ release=nile
 arch=
 profile=standard
 plan=false
+experimental=false
 usage() {
     echo 'Usage: build.sh [--release nile] [--arch amd64|arm64] [--profile standard|minimal] [--print-config]'
 }
@@ -20,6 +21,7 @@ while (($#)); do
                 --profile) profile=$2 ;;
             esac
             shift 2 ;;
+        --experimental) experimental=true; shift ;;
         --print-config) plan=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; die "Unknown argument: $1" ;;
@@ -28,7 +30,11 @@ done
 
 arch=${arch:-$(dpkg --print-architecture)}
 [[ $release == nile ]] || die "Unsupported release: $release"
-case $arch in amd64|arm64) ;; *) die "Unsupported architecture: $arch" ;; esac
+case $arch in
+    amd64|arm64) ;;
+    riscv64|loong64) $experimental || die "Experimental architecture: $arch" ;;
+    *) die "Unsupported architecture: $arch" ;;
+esac
 lists=(config/profiles/base.list)
 case $profile in
     standard) lists+=(config/profiles/standard.list) ;;
@@ -56,7 +62,10 @@ if $plan; then
 fi
 
 [[ $(uname -s) == Linux && $EUID == 0 ]] || die 'Run on Linux as root (sudo ./build.sh).'
-[[ $(dpkg --print-architecture) == "$arch" ]] || die "Use a native $arch host."
+if [[ $(dpkg --print-architecture) != "$arch" ]]; then
+    $experimental || die "Use a native $arch host."
+    arch-test "$arch" || die "No working binfmt interpreter for $arch"
+fi
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 out="${OUT_DIR:-$PWD/rootfs}"
 dest="$out/$release-$arch-$profile"
@@ -97,7 +106,8 @@ chroot "$stage/test-root" /bin/sh -eu -s -- "$arch" "$release" "$packages" < tes
     | awk -F '\t' '$1 == "installed" {print $2 "\t" $3 "\t" $4}' \
     | sort > "$stage/$stem.manifest.tsv"
 rm -rf --one-file-system -- "$stage/test-root"
-(cd "$stage" && sha256sum "$tarball" "$stem.manifest.tsv" > "$stem.sha256")
+python3 scripts/sbom.py "$stage/$stem.manifest.tsv" "$stage/$tarball" > "$stage/$stem.cdx.json"
+(cd "$stage" && sha256sum "$tarball" "$stem.manifest.tsv" "$stem.cdx.json" > "$stem.sha256")
 chmod 755 "$stage"
 mv -T -- "$stage" "$dest"
 printf 'Built %s\n' "$dest"

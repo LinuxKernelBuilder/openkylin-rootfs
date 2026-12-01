@@ -1,0 +1,43 @@
+name: Build incidents
+on:
+  workflow_run:
+    workflows: [Build rootfs]
+    types: [completed]
+permissions: {}
+concurrency:
+  group: rootfs-main-incident
+  cancel-in-progress: false
+jobs:
+  incident:
+    if: github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'master' && github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          repo=$GITHUB_REPOSITORY
+          title='[CI] master rootfs build failure'
+          event=$(gh api "repos/$repo/actions/runs/$RUN" --jq .event)
+          # One incident per trigger. A passing narrow manual build cannot close a full push incident.
+          title="$title ($event)"
+          number=$(gh issue list -R "$repo" --state open --search "in:title $title" --json title,number,author \
+            --jq ".[]|select(.title==\"$title\" and .author.login==\"app/github-actions\")|.number" | head -1)
+          gh api "repos/$repo/actions/runs/$RUN" > "$RUNNER_TEMP/run.json"
+          status=$(jq -r .conclusion "$RUNNER_TEMP/run.json")
+          link=$(jq -r .html_url "$RUNNER_TEMP/run.json")
+          case "$status" in
+            failure|timed_out)
+              printf 'Build diagnostics: %s\n' "$link" > "$RUNNER_TEMP/issue.md"
+              gh api --paginate "repos/$repo/actions/runs/$RUN/jobs" --jq '.jobs[]|select(.conclusion=="failure")|"- " + .name' >> "$RUNNER_TEMP/issue.md"
+              if [[ -z $number ]]; then
+                gh issue create -R "$repo" --title "$title" --body-file "$RUNNER_TEMP/issue.md"
+              else
+                gh issue edit "$number" -R "$repo" --body-file "$RUNNER_TEMP/issue.md"
+              fi ;;
+            success)
+              if [[ -n $number && $event == push ]]; then gh issue close "$number" -R "$repo" --comment "Passing build: $link"; fi ;;
+          esac

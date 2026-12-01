@@ -1,0 +1,41 @@
+name: Experimental foreign bootstrap
+on:
+  pull_request:
+    paths: [.github/workflows/experimental.yml]
+  workflow_dispatch:
+  schedule:
+    - cron: '31 21 1 * *'
+permissions:
+  contents: read
+jobs:
+  cross:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [riscv64, loong64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo apt-get install -y --no-install-recommends mmdebstrap qemu-user-static arch-test binfmt-support
+          sudo update-binfmts --enable
+          if arch-test "$ARCH"; then
+            echo "EMULATOR_AVAILABLE=true" >> "$GITHUB_ENV"
+          else
+            echo "Unsupported on this runner: arch-test $ARCH. No rootfs was built." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: env.EMULATOR_AVAILABLE == 'true'
+        run: python3 scripts/ci-stage.py --retry-network build sudo ./build.sh --experimental --arch "$ARCH" --profile minimal
+      - if: env.EMULATOR_AVAILABLE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: experimental-${{ matrix.arch }}
+          path: rootfs/*
+          if-no-files-found: error
+          retention-days: 3

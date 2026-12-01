@@ -1,0 +1,79 @@
+"""Observe signed mirrors, advertised suites and candidate package dependencies."""
+import argparse
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from email.parser import Parser
+
+from plan import index_hashes, signed_index
+
+PRIMARY = "https://archive.openkylin.top/openkylin"
+MIRRORS = [PRIMARY, "https://archive.build.openkylin.top/openkylin"]
+
+
+def get(url):
+    return subprocess.check_output(["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                                    "--retry", "2", "--connect-timeout", "12", "--max-time", "120", url])
+
+
+def observe(keyring, directory):
+    report = {"mirrors": {}, "discovered": [], "packages": {}}
+    listing = get(f"{PRIMARY}/dists/").decode()
+    suites = sorted(set(re.findall(r'href="([a-z][a-z0-9.]+)/"', listing)))
+    for suite in suites:
+        try:
+            meta = Parser().parsestr(signed_index(f"{PRIMARY}/dists/{suite}/InRelease", keyring, directory))
+            valid = meta["Origin"] == "openKylin" and meta["Suite"] == suite
+            report["discovered"].append(dict(suite=suite, verified=valid, architectures=meta["Architectures"]))
+        except (ValueError, subprocess.CalledProcessError) as error:
+            report["discovered"].append(dict(suite=suite, verified=False, reason=str(error)))
+    for base in MIRRORS:
+        start = time.monotonic()
+        try:
+            payload = signed_index(f"{base}/dists/nile/InRelease", keyring, directory)
+            index_hashes(payload, "nile", "amd64", ["main"])
+            report["mirrors"][base] = dict(verified=True, seconds=round(time.monotonic()-start, 2),
+                                           metadata_sha256=hashlib.sha256(payload.encode()).hexdigest())
+        except (KeyError, ValueError, subprocess.CalledProcessError) as error:
+            report["mirrors"][base] = dict(verified=False, reason=str(error))
+            if base == PRIMARY:
+                raise
+    wanted = set()
+    for path in Path("config/profiles").glob("*.list"):
+        wanted.update(path.read_text().splitlines())
+    for suite in ("nile", "nile-security", "nile-updates"):
+        base = f"{PRIMARY}/dists/{suite}"
+        meta = signed_index(f"{base}/InRelease", keyring, directory)
+        for arch in ("amd64", "arm64"):
+            for path, digest in index_hashes(meta, suite, arch, ["main","cross","pty"]).items():
+                compressed = get(f"{base}/{path}")
+                if hashlib.sha256(compressed).hexdigest() != digest:
+                    raise ValueError(f"Packages checksum mismatch: {base}/{path}")
+                for paragraph in gzip.decompress(compressed).decode().split("\n\n"):
+                    first = paragraph.partition("\n")[0]
+                    if first.removeprefix("Package: ") not in wanted:
+                        continue
+                    pkg = Parser().parsestr(paragraph)
+                    key = f"{suite}/{arch}/{pkg['Package']}"
+                    report["packages"].setdefault(key, []).append([pkg["Version"], pkg.get("Pre-Depends",""), pkg.get("Depends","")])
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("keyring", type=Path)
+    parser.add_argument("--previous", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as directory:
+        data = observe(args.keyring, Path(directory))
+    if args.previous and args.previous.is_file():
+        old = json.loads(args.previous.read_text())["packages"]
+        new = data["packages"]
+        data["changed_packages"] = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+    json.dump(data, sys.stdout, indent=2)

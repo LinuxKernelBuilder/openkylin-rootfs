@@ -8,13 +8,13 @@
 
 ```bash
 sudo apt-get update
-sudo apt-get install --no-install-recommends mmdebstrap gpgv ca-certificates curl
+sudo apt-get install --no-install-recommends mmdebstrap gpgv ca-certificates curl python3
 sudo ./build.sh --release nile --arch amd64 --profile standard
 ```
 
 默认使用 Nile、宿主架构及 standard。arm64 主机可直接运行 `sudo ./build.sh`。`standard` 包含原清单中的系统管理和网络工具。`minimal` 仅在 minbase 上显式添加 APT、归档密钥、CA 证书、adduser 和中英文 locale。可在 macOS 或 Linux 用 `./build.sh --arch arm64 --profile minimal --print-config` 查看最终源与包清单。
 
-默认输出在 `rootfs/<发行版>-<架构>-<profile>/`。每个目录包含 tar.gz、记录软件包名称 / 版本 / 架构的无表头 TSV 和两者的 SHA-256。可以用 `sudo env OUT_DIR=/绝对路径 ./build.sh` 指定其他位置。已有结果目录会使构建退出。每次运行使用独立暂存目录，归档解包测试通过后才移入结果目录。
+默认输出在 `rootfs/<发行版>-<架构>-<profile>/`。每个目录包含 tar.gz、记录软件包名称 / 版本 / 架构的无表头 TSV 、CycloneDX SBOM 和三者的 SHA-256。可以用 `sudo env OUT_DIR=/绝对路径 ./build.sh` 指定其他位置。已有结果目录会使构建退出。每次运行使用独立暂存目录，归档解包测试通过后才移入结果目录。
 
 ```bash
 cd rootfs/nile-amd64-standard
@@ -45,7 +45,7 @@ rm -rf -- "$keydir"
 
 `tests/config.sh` 离线检查两种架构、两个 profile 和非法参数。`shellcheck build.sh config/hooks.chroot/second-stage scripts/*.sh tests/*.sh` 检查脚本，`actionlint` 检查工作流。每次真实构建都会重新解包归档，在 chroot 中运行 shell、dpkg 和 APT，检查系统身份、架构、locale、源配置、请求的软件包和依赖状态，并在解包副本中执行一次带验签的 apt-get update。
 
-针对 master 的 PR 和推送会按构建相关路径触发原生 amd64 / arm64 runner 并行构建 standard 和 minimal。CI 还会校验 SHA-256，并将每份归档导入 Docker 启动容器，核对容器内架构和系统身份。手动触发也只构建并上传 Actions artifacts。发布需维护者单独推送与 `version.txt` 一致的 `v<版本>` 标签；仅该事件在两个构建成功后取得发布写权限，校验并收齐两个架构的 standard、minimal 归档及 manifest 后创建 Release。普通 PR 和 master 推送不会创建 Release。
+针对 master 的 PR 和推送会按构建相关路径触发原生 amd64 / arm64 runner 并行构建 standard 和 minimal。CI 还会校验 SHA-256，并将每份归档导入 Docker 启动容器，核对容器内架构和系统身份。手动触发也只构建并上传 Actions artifacts。发布需维护者单独推送与 `version.txt` 一致的 `v<版本>` 标签；仅该事件在所有稳定目标构建成功后取得发布写权限，校验并收齐两个架构的 standard、minimal 归档及 manifest 后创建 Release。普通 PR 和 master 推送不会创建 Release。
 
 ### Actions 调度与上游监控
 
@@ -71,3 +71,20 @@ jobs:
       arch: arm64
       profile: minimal
 ```
+
+### 发布、实验与维护
+
+每个新版归档附带 `.cdx.json`，列出 DPKG 记录的软件包、版本、架构及归档 SHA-256。正式标签先签发 GitHub/Sigstore 来源证明，再验证证明并向 GHCR 推送 standard 和 minimal 的双架构 OCI 镜像。稳定版可用 `gh attestation verify <文件> --repo LinuxKernelBuilder/openkylin-rootfs` 验证；v1.2.0 早于这项功能。镜像标签分别为 `ghcr.io/linuxkernelbuilder/openkylin-rootfs:v<版本>` 和 `v<版本>-minimal`。每日候选通道使用 Actions 的 `nightly-index` 附件，记录本次新建或复用的已测归档链接及其指纹。
+
+| 工作流 | 运行方式及证据 |
+|---|---|
+| Upstream catalogue | 每两小时发现上游发行代号并尝试验签，比较两个 HTTPS 入口的签名元数据。校验 Packages 压缩文件摘要后记录请求包的版本、依赖和前次差异。发现新版不会自动启用。 |
+| Scan stable package inventory | 每六小时扫描稳定版包清单，缓存扫描数据库并上传 Grype JSON。openKylin 公告覆盖率未知，扫描匹配条数只能作为排查线索。 |
+| Stable compatibility lab | 每周使用 QEMU 全系统模式实际启动 Ubuntu generic 内核和 openKylin initramfs；Windows 实际尝试 WSL2 导入并报告宿主能力；macOS 检查哈希并读取归档内系统标识。 |
+| Independent reproducibility comparison | 每周在两台独立 runner 上构建 amd64 minimal，对照签名输入、工具版本、软件包、归档摘要和文件元数据。查看比较附件，工作流完成表示比较完成。 |
+| Experimental foreign bootstrap | 每月检测宿主对 riscv64 / loong64 的 binfmt 支持；具备解释器时实际 bootstrap、解包并运行客体测试。实验产物仅保留三天，独立于稳定版。 |
+| Builder image | 原生构建带 mmdebstrap 的 OCI 工具环境，使用 BuildKit 缓存，每月强制刷新 APT 层。镜像以运行 ID、源码提交和架构区分，摘要记入运行摘要。 |
+| Build Center | GitHub Pages 展示正式下载、清单、SBOM、最近工作流状态和耗时；JSON 可直接下载。 |
+| Build incidents / Storage retention report | 默认分支的失败按事件归并 Issue。每月统计附件和缓存的字节数及到期时间。Actions 按附件保留期自动清理，正式 Release 独立保存。 |
+
+稳定版可选用 GitHub App 通知同组织下游。在本仓库配置 `DOWNSTREAM_APP_ID`、`DOWNSTREAM_REPOSITORIES`（仓库短名 JSON 数组）以及 `DOWNSTREAM_APP_PRIVATE_KEY` secret，并把 App 仅安装在目标仓库。接收事件 `openkylin-rootfs-published`，按 `client_payload.delivery_id` 去重。请求本仓库构建则使用不同的 `rootfs-build-request` 事件，可传 release、arch、profile，无发布权限。默认无下游名单。

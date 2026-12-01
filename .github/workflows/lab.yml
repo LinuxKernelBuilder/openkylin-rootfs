@@ -1,0 +1,57 @@
+name: Stable compatibility lab
+on:
+  pull_request:
+    paths: [lab/boot.sh, lab/wsl.ps1, .github/workflows/lab.yml]
+  workflow_dispatch:
+  schedule:
+    - cron: '41 20 * * 0'
+permissions:
+  contents: read
+jobs:
+  boot:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04, qemu: qemu-system-x86}
+          - {arch: arm64, runner: ubuntu-24.04-arm, qemu: qemu-system-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+          QEMU: ${{ matrix.qemu }}
+        run: |
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo apt-get install -y --no-install-recommends "$QEMU" cpio
+          tag=$(gh release view --json tagName --jq .tagName)
+          stem=openkylin-rootfs-$ARCH-minimal
+          gh release download "$tag" --pattern "$stem.*" --dir inputs
+          (cd inputs && sha256sum -c "$stem.sha256")
+          lab/boot.sh "inputs/$stem.tar.gz"
+  wsl:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: ./lab/wsl.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          stem=openkylin-rootfs-arm64-minimal
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" --pattern "$stem.*"
+          shasum -a 256 -c "$stem.sha256"
+          tar -xOf "$stem.tar.gz" ./usr/lib/os-release | grep -Fx ID=openkylin

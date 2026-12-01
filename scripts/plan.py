@@ -9,6 +9,8 @@ import re
 import subprocess
 import tempfile
 from email.parser import Parser
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timezone
 
 
 def output(*cmd):
@@ -31,6 +33,8 @@ def index_hashes(payload, suite, arch, components):
     fields = Parser().parsestr(payload)
     if fields["Origin"] != "openKylin" or fields["Suite"] != suite:
         raise ValueError(f"Unexpected archive identity for {suite}")
+    if fields["Valid-Until"] and parsedate_to_datetime(fields["Valid-Until"]) <= datetime.now(timezone.utc):
+        raise ValueError(f"Expired release metadata for {suite}")
     if arch not in fields["Architectures"].split():
         raise ValueError(f"{suite} does not advertise {arch}")
     entries = {}
@@ -69,7 +73,7 @@ def verified_artifact(name):
     return None
 
 
-def plan(rows, keyring, directory, incremental):
+def plan(rows, keyring, directory, incremental, candidates=None):
     tree = output("git", "rev-parse", "HEAD^{tree}")
     metadata = {}
     selected = []
@@ -89,6 +93,8 @@ def plan(rows, keyring, directory, incremental):
         name = f"{release}-{arch}-{profile}"
         artifact = f"monitor-{name}-{digest}" if incremental else name
         previous = verified_artifact(artifact) if incremental else None
+        if candidates is not None:
+            candidates.append(dict(row, artifact=artifact, fingerprint=digest, url=previous))
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a") as report:
@@ -106,11 +112,15 @@ def main():
     parser.add_argument("--keyring", type=Path, required=True)
     parser.add_argument("--incremental", action="store_true")
     parser.add_argument("--matrix-file", type=Path)
+    parser.add_argument("--candidate-file", type=Path)
     args = parser.parse_args()
     config = json.loads(Path("config/targets.json").read_text())
     rows = targets(config, args.release, args.arch, args.profile)
     with tempfile.TemporaryDirectory() as directory:
-        matrix = plan(rows, args.keyring, Path(directory), args.incremental)
+        candidates = []
+        matrix = plan(rows, args.keyring, Path(directory), args.incremental, candidates)
+        if args.candidate_file:
+            args.candidate_file.write_text(json.dumps(candidates))
     result = json.dumps({"include": matrix}, separators=(",", ":"))
     if args.matrix_file:
         args.matrix_file.write_text(result + "\n")
